@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type {
   SpotifyArtistGenres,
   SpotifyCover,
@@ -18,11 +21,14 @@ const ARTIST_URL_PATTERN =
   /^https:\/\/open\.spotify\.com\/artist\/[A-Za-z0-9]{22}$/;
 const TRACK_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
 const MARKET_PATTERN = /^[A-Z]{2}$/;
+// Bump when cached keys or values change incompatibly.
+const SPOTIFY_CATALOG_CACHE_VERSION = 1;
 
 export interface SpotifyCatalogOptions {
   clientId: string;
   clientSecret: string;
   market: string;
+  cacheFilePath?: string;
 }
 
 export class SpotifyCatalogError extends Error {
@@ -74,6 +80,17 @@ interface UpstreamError {
   _data?: { error?: { reason?: string } };
 }
 
+interface CachedTrack {
+  id?: string;
+  artists: string[];
+  cover: SpotifyCover | null;
+}
+
+interface CacheEntry {
+  value: unknown;
+  expiresAt: number;
+}
+
 const normalize = (name: string) =>
   name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 const searchTerm = (name: string) => name.replace(/["\\]/g, " ").trim();
@@ -123,6 +140,7 @@ export const createSpotifyCatalog = ({
   clientId,
   clientSecret,
   market,
+  cacheFilePath,
 }: SpotifyCatalogOptions) => {
   const id = clientId.trim();
   const secret = clientSecret.trim();
@@ -135,9 +153,16 @@ export const createSpotifyCatalog = ({
 
   const HIT_TTL = 24 * 60 * 60 * 1000;
   const MISS_TTL = 10 * 60 * 1000;
-  const CACHE_LIMIT = 2000;
-  const cache = new Map<string, { value: unknown; expiresAt: number }>();
+  const CACHE_LIMIT = 5000;
+  const CACHE_WRITE_DELAY = 2000;
+  const cache = new Map<string, CacheEntry>();
   const pendingResults = new Map<string, Promise<unknown>>();
+  const persistentCachePath = cacheFilePath?.trim() || undefined;
+  let persistentCacheLoad: Promise<void> | undefined;
+  let cacheWrite: Promise<void> | undefined;
+  let cacheDirty = false;
+  let cacheWriteTimer: ReturnType<typeof setTimeout> | undefined;
+  let cacheWriteWarningShown = false;
 
   const MAX_CONCURRENT_SEARCHES = 4;
   let inFlightSearches = 0;
@@ -160,32 +185,165 @@ export const createSpotifyCatalog = ({
     };
   };
 
-  const cached = <T>(
+  const cacheStorageKey = (key: string): string =>
+    createHash("sha256").update(`${countryCode}\n${key}`).digest("hex");
+
+  const isCacheEntry = (entry: unknown): entry is CacheEntry =>
+    !!entry &&
+    typeof entry === "object" &&
+    "value" in entry &&
+    typeof (entry as CacheEntry).expiresAt === "number" &&
+    Number.isFinite((entry as CacheEntry).expiresAt);
+
+  const trimCache = (): boolean => {
+    let trimmed = false;
+    while (cache.size > CACHE_LIMIT) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+      trimmed = true;
+    }
+    return trimmed;
+  };
+
+  const flushCache = async (): Promise<void> => {
+    if (!persistentCachePath) return;
+    if (cacheWriteTimer) {
+      clearTimeout(cacheWriteTimer);
+      cacheWriteTimer = undefined;
+    }
+    while (cacheWrite) await cacheWrite;
+    if (!cacheDirty) return;
+    cacheDirty = false;
+
+    const now = Date.now();
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= now) cache.delete(key);
+    }
+    const path = persistentCachePath;
+    const temporaryPath = `${path}.${process.pid}.tmp`;
+    cacheWrite = (async () => {
+      try {
+        await mkdir(dirname(path), { recursive: true });
+        const payload = JSON.stringify({
+          version: SPOTIFY_CATALOG_CACHE_VERSION,
+          entries: Object.fromEntries(cache),
+        });
+        await writeFile(temporaryPath, payload, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+        await rename(temporaryPath, path);
+      } catch {
+        await unlink(temporaryPath).catch(() => {});
+        if (!cacheWriteWarningShown) {
+          console.warn("Spotify catalog cache could not be persisted");
+          cacheWriteWarningShown = true;
+        }
+      } finally {
+        cacheWrite = undefined;
+      }
+    })();
+    await cacheWrite;
+  };
+
+  const schedulePersistentCacheWrite = (): void => {
+    if (!persistentCachePath) return;
+    cacheDirty = true;
+    if (cacheWriteTimer) return;
+    const timer = setTimeout(() => {
+      cacheWriteTimer = undefined;
+      void flushCache();
+    }, CACHE_WRITE_DELAY);
+    if (
+      typeof timer === "object" &&
+      "unref" in timer &&
+      typeof timer.unref === "function"
+    ) {
+      timer.unref();
+    }
+    cacheWriteTimer = timer;
+  };
+
+  const loadPersistentCache = async (): Promise<void> => {
+    if (!persistentCachePath) return;
+    try {
+      const parsed = JSON.parse(
+        await readFile(persistentCachePath, "utf8"),
+      ) as { version?: unknown; entries?: unknown } | null;
+      if (parsed?.version !== SPOTIFY_CATALOG_CACHE_VERSION) {
+        cacheDirty = true;
+        await flushCache();
+        return;
+      }
+      if (!parsed.entries || typeof parsed.entries !== "object") return;
+
+      const now = Date.now();
+      let expiredEntries = false;
+      for (const [key, entry] of Object.entries(parsed.entries)) {
+        if (isCacheEntry(entry) && entry.expiresAt > now) {
+          cache.set(key, { value: entry.value, expiresAt: entry.expiresAt });
+        } else {
+          expiredEntries = true;
+        }
+      }
+      const trimmed = trimCache();
+      if (expiredEntries || trimmed) schedulePersistentCacheWrite();
+    } catch {
+      /* missing or unreadable snapshot is a cache miss */
+    }
+  };
+
+  const readCache = (key: string): CacheEntry | undefined => {
+    const hit = cache.get(key);
+    if (!hit) return undefined;
+    if (hit.expiresAt <= Date.now()) {
+      cache.delete(key);
+      schedulePersistentCacheWrite();
+      return undefined;
+    }
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  };
+
+  const storeCache = (key: string, value: unknown): void => {
+    cache.delete(key);
+    cache.set(key, {
+      value,
+      expiresAt: Date.now() + (value ? HIT_TTL : MISS_TTL),
+    });
+    trimCache();
+    schedulePersistentCacheWrite();
+  };
+
+  const cached = async <T>(
     key: string,
     fetcher: () => Promise<T | null>,
   ): Promise<T | null> => {
-    const hit = cache.get(key);
-    if (hit && hit.expiresAt > Date.now()) {
-      return Promise.resolve(hit.value as T | null);
+    if (!configured) {
+      throw new SpotifyCatalogError(503, "Spotify catalog is not configured");
     }
+    if (persistentCachePath) {
+      await (persistentCacheLoad ??= loadPersistentCache());
+    }
+    const storageKey = cacheStorageKey(key);
+    const hit = readCache(storageKey);
+    if (hit) return hit.value as T | null;
 
-    const pending = pendingResults.get(key);
+    const pending = pendingResults.get(storageKey);
     if (pending) return pending as Promise<T | null>;
 
     const result = fetcher()
       .then((value) => {
-        if (cache.size >= CACHE_LIMIT) cache.clear();
-        cache.set(key, {
-          value,
-          expiresAt: Date.now() + (value ? HIT_TTL : MISS_TTL),
-        });
+        storeCache(storageKey, value);
         return value;
       })
       .finally(() => {
-        pendingResults.delete(key);
+        pendingResults.delete(storageKey);
       });
 
-    pendingResults.set(key, result);
+    pendingResults.set(storageKey, result);
     return result;
   };
 
@@ -354,22 +512,7 @@ export const createSpotifyCatalog = ({
     return imageUrl ? { imageUrl, albumUrl } : null;
   };
 
-  const pickCover = (
-    items: (SpotifyTrack | null)[],
-    artistName: string,
-    trackName: string,
-  ): SpotifyCover | null => {
-    const item = pickTrackMatch(items, artistName, trackName);
-    return item ? coverFromTrack(item) : null;
-  };
-
-  const pickTrackArtists = (
-    items: (SpotifyTrack | null)[],
-    artistName: string,
-    trackName: string,
-  ): string[] | null => {
-    const item = pickTrackMatch(items, artistName, trackName);
-    if (!item) return null;
+  const creditedArtists = (item: SpotifyTrack): string[] | null => {
     const names = [
       ...new Set(
         (item.artists ?? [])
@@ -475,23 +618,49 @@ export const createSpotifyCatalog = ({
     });
   };
 
-  const findCover = async (
+  const resolveCachedTrack = async (
     artistName: string,
     trackName: string,
-  ): Promise<SpotifyCover | null> => {
+    patient: boolean,
+  ): Promise<CachedTrack | null> => {
     const artistTerm = searchTerm(artistName);
     const trackTerm = searchTerm(trackName);
     if (!artistTerm || !trackTerm) return null;
     return cached(
-      `cover:${normalize(artistName)}|${normalize(trackName)}`,
+      `track:${JSON.stringify([normalize(artistName), normalize(trackName)])}`,
       async () => {
         const response = await searchCatalog(
           `track:"${trackTerm}" artist:"${artistTerm}"`,
           "track",
           10,
+          patient,
         );
-        return pickCover(response?.tracks?.items ?? [], artistName, trackName);
+        const item = pickTrackMatch(
+          response?.tracks?.items ?? [],
+          artistName,
+          trackName,
+        );
+        if (!item) return null;
+        const track: CachedTrack = {
+          id: item.id && TRACK_ID_PATTERN.test(item.id) ? item.id : undefined,
+          artists: creditedArtists(item) ?? [],
+          cover: coverFromTrack(item),
+        };
+        if (track.id && track.cover) {
+          const coverKey = cacheStorageKey(`cover-id:${track.id}`);
+          if (!readCache(coverKey)?.value) storeCache(coverKey, track.cover);
+        }
+        return track;
       },
+    );
+  };
+
+  const findCover = async (
+    artistName: string,
+    trackName: string,
+  ): Promise<SpotifyCover | null> => {
+    return (
+      (await resolveCachedTrack(artistName, trackName, false))?.cover ?? null
     );
   };
 
@@ -540,34 +709,10 @@ export const createSpotifyCatalog = ({
     trackName: string,
     patient: boolean,
   ): Promise<{ id: string; artists: string[] } | null> => {
-    const artistTerm = searchTerm(artistName);
-    const trackTerm = searchTerm(trackName);
-    if (!artistTerm || !trackTerm) return null;
-    return cached(
-      `track:${normalize(artistName)}|${normalize(trackName)}`,
-      async () => {
-        const response = await searchCatalog(
-          `track:"${trackTerm}" artist:"${artistTerm}"`,
-          "track",
-          10,
-          patient,
-        );
-        const item = pickTrackMatch(
-          response?.tracks?.items ?? [],
-          artistName,
-          trackName,
-        );
-        if (!item?.id || !TRACK_ID_PATTERN.test(item.id)) return null;
-        const artists = [
-          ...new Set(
-            (item.artists ?? [])
-              .map((artist) => artist?.name?.trim())
-              .filter((name): name is string => !!name),
-          ),
-        ];
-        return artists.length ? { id: item.id, artists } : null;
-      },
-    );
+    const item = await resolveCachedTrack(artistName, trackName, patient);
+    return item?.id && item.artists.length
+      ? { id: item.id, artists: [...item.artists] }
+      : null;
   };
 
   const findTrack = async (
@@ -597,6 +742,7 @@ export const createSpotifyCatalog = ({
   };
 
   return {
+    flushCache,
     findCover,
     findCoverById,
     findArtistGenres,

@@ -14,6 +14,11 @@ export const getSharedSpotifyCatalog = (): ReturnType<
     clientId: config.spotifyClientId,
     clientSecret: config.spotifyClientSecret,
     market: config.spotifyMarket,
+    cacheFilePath: config.spotifyCatalogCacheFile,
   });
   return catalog;
+};
+
+export const flushSharedSpotifyCatalog = async (): Promise<void> => {
+  await catalog?.flushCache();
 };

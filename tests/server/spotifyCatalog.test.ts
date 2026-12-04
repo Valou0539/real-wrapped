@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -89,17 +92,17 @@ describe("createSpotifyCatalog", () => {
   it("returns null without a strict match or with unsafe media", async () => {
     fetchMock
       .mockResolvedValueOnce(token())
-      .mockResolvedValueOnce(search(item("Song", "Other")))
+      .mockResolvedValueOnce(search(item("Song 0", "Other")))
       .mockResolvedValueOnce(
         search(
-          item("Song", "Artist", {
+          item("Song 1", "Artist", {
             images: [{ url: "https://evil.example/x.jpg" }],
           }),
         ),
       )
       .mockResolvedValueOnce(
         search(
-          item("Song", "Artist", {
+          item("Song 2", "Artist", {
             external_urls: { spotify: "https://evil.example/a" },
           }),
         ),
@@ -107,7 +110,7 @@ describe("createSpotifyCatalog", () => {
       .mockResolvedValueOnce({});
     const catalog = createSpotifyCatalog(options);
     for (let i = 0; i < 4; i++) {
-      expect(await catalog.findCover("Artist", "Song")).toBeNull();
+      expect(await catalog.findCover("Artist", `Song ${i}`)).toBeNull();
     }
   });
 
@@ -377,12 +380,12 @@ describe("createSpotifyCatalog", () => {
     fetchMock
       .mockResolvedValueOnce(token())
       // Track name does not exactly match.
-      .mockResolvedValueOnce(search(item("Song (Live)", "Artist")))
+      .mockResolvedValueOnce(search(item("Song 0 (Live)", "Artist")))
       // None of the credited artists is the export artist.
       .mockResolvedValueOnce(
         search({
           id: "t".repeat(22),
-          name: "Song",
+          name: "Song 1",
           artists: [{ name: "Other" }, { name: "Another" }],
         }),
       )
@@ -390,9 +393,9 @@ describe("createSpotifyCatalog", () => {
       .mockResolvedValueOnce({});
     const catalog = createSpotifyCatalog(options);
 
-    expect(await catalog.findTrackArtists("Artist", "Song")).toBeNull();
-    expect(await catalog.findTrackArtists("Artist", "Song")).toBeNull();
-    expect(await catalog.findTrackArtists("Artist", "Song")).toBeNull();
+    expect(await catalog.findTrackArtists("Artist", "Song 0")).toBeNull();
+    expect(await catalog.findTrackArtists("Artist", "Song 1")).toBeNull();
+    expect(await catalog.findTrackArtists("Artist", "Song 2")).toBeNull();
   });
 
   it("caches track artists and shares concurrent lookups", async () => {
@@ -652,5 +655,146 @@ it("fetches the cover directly by Spotify track id without searching", async () 
       createSpotifyCatalog(options).findTrackArtists("Artist", "Song"),
     ).rejects.toMatchObject({ statusCode: 503 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one search between track, cover and id lookups of the same pair", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      isToken(url)
+        ? token()
+        : search({
+            ...item("Song", "Artist"),
+            artists: [{ name: "Artist" }, { name: "Guest" }],
+          }),
+    );
+    const catalog = createSpotifyCatalog(options);
+
+    const [track, cover] = await Promise.all([
+      catalog.findTrack("Artist", "Song"),
+      catalog.findCover(" ARTIST ", "song"),
+    ]);
+    const byId = await catalog.findCoverById("t".repeat(22));
+
+    expect(track).toEqual({ id: "t".repeat(22), artists: ["Artist", "Guest"] });
+    expect(cover).toEqual({ imageUrl: IMAGE, albumUrl: ALBUM });
+    expect(byId).toEqual(cover);
+    expect(tokenCalls()).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe("https://api.spotify.com/v1/search");
+  });
+
+  it("keeps pairs containing pipes distinct", async () => {
+    fetchMock.mockImplementation(async (url: string, init: any) => {
+      if (isToken(url)) return token();
+      const q: string = init.query.q;
+      return q === 'track:"C" artist:"A|B"'
+        ? search({
+            id: "a".repeat(22),
+            name: "C",
+            artists: [{ name: "A|B" }],
+          })
+        : search({
+            id: "b".repeat(22),
+            name: "B|C",
+            artists: [{ name: "A" }],
+          });
+    });
+    const catalog = createSpotifyCatalog(options);
+
+    expect(await catalog.findTrackId("A|B", "C")).toBe("a".repeat(22));
+    expect(await catalog.findTrackId("A", "B|C")).toBe("b".repeat(22));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  describe("persistent snapshot", () => {
+    let directory: string;
+    let cacheFilePath: string;
+
+    beforeEach(async () => {
+      directory = await mkdtemp(join(tmpdir(), "spotify-catalog-"));
+      cacheFilePath = join(directory, "nested", "catalog-cache.json");
+    });
+
+    afterEach(async () => {
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    const persistedOptions = () => ({ ...options, cacheFilePath });
+
+    it("restores hits and misses on a new instance, then expires them", async () => {
+      fetchMock.mockImplementation(async (url: string, init: any) => {
+        if (isToken(url)) return token();
+        return init.query.q.includes('"Hit"')
+          ? search(item("Hit", "Artist"))
+          : search();
+      });
+      const first = createSpotifyCatalog(persistedOptions());
+      expect(await first.findCover("Artist", "Hit")).not.toBeNull();
+      expect(await first.findCover("Artist", "Miss")).toBeNull();
+      await first.flushCache();
+
+      fetchMock.mockReset();
+      fetchMock.mockRejectedValue(new Error("no upstream expected"));
+      const second = createSpotifyCatalog(persistedOptions());
+      expect(await second.findCover("Artist", "Hit")).toEqual({
+        imageUrl: IMAGE,
+        albumUrl: ALBUM,
+      });
+      expect(await second.findCoverById("t".repeat(22))).toEqual({
+        imageUrl: IMAGE,
+        albumUrl: ALBUM,
+      });
+      expect(await second.findCover("Artist", "Miss")).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      fetchMock.mockReset();
+      fetchMock.mockImplementation(async (url: string) =>
+        isToken(url) ? token() : search(item("Miss", "Artist")),
+      );
+      vi.setSystemTime(new Date("2024-01-01T00:11:00Z"));
+      expect(await second.findCover("Artist", "Miss")).not.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(await second.findCover("Artist", "Hit")).not.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      vi.setSystemTime(new Date("2024-01-02T00:01:00Z"));
+      await second.findCover("Artist", "Hit");
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(2);
+    });
+
+    it("invalidates and replaces a snapshot with another cache version", async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        isToken(url) ? token() : search(item("Song", "Artist")),
+      );
+      const seeding = createSpotifyCatalog(persistedOptions());
+      await seeding.findCover("Artist", "Song");
+      await seeding.flushCache();
+      const snapshot = JSON.parse(await readFile(cacheFilePath, "utf8"));
+      expect(Object.keys(snapshot.entries).length).toBeGreaterThan(0);
+      await writeFile(cacheFilePath, JSON.stringify({ ...snapshot, version: 0 }));
+
+      fetchMock.mockReset();
+      fetchMock.mockRejectedValue(httpError(503));
+      const fresh = createSpotifyCatalog(persistedOptions());
+      await expect(fresh.findCover("Artist", "Song")).rejects.toMatchObject({
+        statusCode: 503,
+      });
+
+      const replaced = JSON.parse(await readFile(cacheFilePath, "utf8"));
+      expect(replaced).toEqual({ version: 1, entries: {} });
+    });
+
+    it("keeps working from memory when the snapshot cannot be written", async () => {
+      await writeFile(join(directory, "nested"), "not a directory");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      fetchMock.mockImplementation(async (url: string) =>
+        isToken(url) ? token() : search(item("Song", "Artist")),
+      );
+      const catalog = createSpotifyCatalog(persistedOptions());
+      expect(await catalog.findCover("Artist", "Song")).not.toBeNull();
+      await catalog.flushCache();
+      expect(await catalog.findCover("Artist", "Song")).not.toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
+    });
   });
 });

@@ -76,6 +76,7 @@ export default defineNuxtConfig({
     spotifyClientId: "",
     spotifyClientSecret: "",
     spotifyMarket: "FR",
+    spotifyCatalogCacheFile: ".data/spotify/catalog-cache.json",
     spotifyRedirectUri: "",
     historyGenres: "",
   },
