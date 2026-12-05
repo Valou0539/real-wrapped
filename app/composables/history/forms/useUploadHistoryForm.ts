@@ -1,7 +1,5 @@
 import type { FormSubmitEvent } from "@primevue/forms";
-import type { FormComposable } from "~/types/composables";
 import { uploadHistoryResolver } from "~/constants/music-history/resolvers";
-import type { UploadHistoryFormValues } from "~/types/history";
 
 export const useUploadHistoryForm =
   (): FormComposable<UploadHistoryFormValues> => {
@@ -16,6 +14,7 @@ export const useUploadHistoryForm =
 
     const confirm = useConfirm();
     const { t } = useI18n();
+    const { serverEnrichmentVersion } = useAppConfig();
 
     const confirmReplaceYear = (year: number) =>
       new Promise<boolean>((resolve) => {
@@ -60,7 +59,7 @@ export const useUploadHistoryForm =
 
       try {
         const tracks = filterHistoryByYear(
-          await fileListToTypedObjects<MusicHistoryTrack>(form.values.files),
+          await fileListToMusicHistoryTracks(form.values.files),
           year,
         );
         if (tracks.length === 0) {
@@ -85,7 +84,7 @@ export const useUploadHistoryForm =
           musicHistoryStore.jobs,
         )) {
           if (oldYear !== year) continue;
-          delete musicHistoryStore.jobs[oldJobId];
+          musicHistoryStore.forgetJob(oldJobId);
           useCancelJobRequest()
             .execute(oldJobId)
             .catch(() => {});
@@ -93,6 +92,10 @@ export const useUploadHistoryForm =
 
         musicHistoryStore.importError = undefined;
         musicHistoryStore.jobs[data.jobId] = year;
+        musicHistoryStore.jobRevisions[data.jobId] = {
+          version: serverEnrichmentVersion,
+          automatic: false,
+        };
         musicHistoryStore.isImporting = false;
         musicHistoryStore.selectYear(year);
         await navigateTo(useLocalePath()("/"));

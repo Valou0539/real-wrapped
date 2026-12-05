@@ -90,8 +90,6 @@
 </template>
 
 <script lang="ts" setup>
-import type { TopArtist, TopTrack } from "~/types/wrapped";
-
 const props = defineProps<{
   top: TopArtist[];
   month: number | "all";

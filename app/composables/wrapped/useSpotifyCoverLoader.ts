@@ -1,5 +1,3 @@
-import type { SpotifyCover } from "~~/shared/types/spotify";
-
 /**
  * Shared cover loader: every cover in the app funnels through here so Spotify
  * is never spammed. At most MAX_CONCURRENT requests run at once (the server
@@ -52,7 +50,11 @@ const loadCover = async (
       const response = await $fetch<{ cover: SpotifyCover | null }>(
         "/api/spotify/cover",
         {
-          query: { artist, track, ...(spotifyTrackId ? { id: spotifyTrackId } : {}) },
+          query: {
+            artist,
+            track,
+            ...(spotifyTrackId ? { id: spotifyTrackId } : {}),
+          },
           retry: 0,
         },
       );
@@ -90,6 +92,49 @@ export const fetchSpotifyCover = (
   if (existing) return existing;
 
   const request = loadCover(artist, track, spotifyTrackId).finally(() => {
+    pending.delete(key);
+  });
+  pending.set(key, request);
+  return request;
+};
+
+const loadAlbumCover = async (
+  spotifyAlbumId: string,
+): Promise<SpotifyCover | null> => {
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    await acquireSlot();
+    try {
+      const response = await $fetch<{ cover: SpotifyCover | null }>(
+        "/api/spotify/album-cover",
+        {
+          query: { id: spotifyAlbumId },
+          retry: 0,
+        },
+      );
+      return response.cover;
+    } catch (error) {
+      if (attempt === MAX_ATTEMPTS - 1) return null;
+
+      const wait = Math.min(
+        Math.max(1000 * 2 ** attempt, retryAfterMs(error)),
+        MAX_WAIT_MS,
+      );
+      await sleep(wait);
+    } finally {
+      releaseSlot();
+    }
+  }
+  return null;
+};
+
+export const fetchSpotifyAlbumCover = (
+  spotifyAlbumId: string,
+): Promise<SpotifyCover | null> => {
+  const key = `album:${spotifyAlbumId}`;
+  const existing = pending.get(key);
+  if (existing) return existing;
+
+  const request = loadAlbumCover(spotifyAlbumId).finally(() => {
     pending.delete(key);
   });
   pending.set(key, request);

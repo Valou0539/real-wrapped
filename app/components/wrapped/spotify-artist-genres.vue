@@ -25,8 +25,6 @@
 </template>
 
 <script lang="ts" setup>
-import type { SpotifyArtistGenres } from "~~/shared/types/spotify";
-
 const props = defineProps<{ artist: string }>();
 
 const { genreLink } = useWrappedEntityLinks();

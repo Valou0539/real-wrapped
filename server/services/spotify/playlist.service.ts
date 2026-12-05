@@ -39,7 +39,7 @@ const authedFetch = async <T>(
   for (let attempt = 0; attempt < 3; attempt++) {
     const accessToken = await getUserAccessToken(event);
     try {
-      return await $fetch<T>(`${API_URL}${path}`, {
+      return await $fetch<T, `https://${string}`>(`${API_URL}${path}`, {
         retry: 0,
         timeout: REQUEST_TIMEOUT,
         headers: { Authorization: `Bearer ${accessToken}` },

@@ -31,16 +31,7 @@
     </p>
     <div v-else-if="entry" class="flex flex-col gap-8">
       <header class="flex flex-col gap-4">
-        <div
-          class="text-wrapped-fg/80 text-[15px] font-bold uppercase tracking-[0.12em]"
-        >
-          {{
-            $t("music-history.entity.scope", {
-              year: selectedYear ?? "",
-              period: periodLabel,
-            })
-          }}
-        </div>
+        <WrappedEntityScope />
         <div class="flex flex-wrap items-center gap-x-7 gap-y-5">
           <WrappedSpotifyCover
             v-if="type === 'track' && entry.subtitle"
@@ -112,76 +103,11 @@
         </div>
       </div>
 
-      <section v-if="type !== 'track'" class="flex flex-col gap-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <h2
-            class="font-display m-0 text-[30px] uppercase leading-none md:text-[44px]"
-          >
-            {{ $t("music-history.search.topTracks") }}
-          </h2>
-          <WrappedStatsPlaylistButton
-            v-if="tracks.length"
-            :tracks="tracks"
-            :name="playlistName"
-          />
-        </div>
-        <p v-if="!tracks.length" class="text-wrapped-fg/70 text-sm">
-          {{ $t("music-history.search.noTracks") }}
-        </p>
-        <div v-else class="ui-table">
-          <div
-            class="ui-th"
-            style="
-              grid-template-columns:
-                72px 96px 48px minmax(180px, 2fr)
-                140px 110px;
-            "
-          >
-            <span>{{ $t("music-history.entity.columns.rank") }}</span>
-            <span>{{ $t("music-history.entity.columns.overallRank") }}</span>
-            <span></span>
-            <span>{{ $t("music-history.entity.columns.title") }}</span>
-            <span>{{ $t("music-history.entity.columns.playTime") }}</span>
-            <span>{{ $t("music-history.entity.columns.plays") }}</span>
-          </div>
-          <div
-            v-for="track in tracks"
-            :key="JSON.stringify([track.artistName, track.trackName])"
-            class="ui-tr"
-            style="
-              grid-template-columns:
-                72px 96px 48px minmax(180px, 2fr)
-                140px 110px;
-            "
-          >
-            <span class="ui-rk ui-rk-top">{{ track.rank }}</span>
-            <span class="ui-nu text-wrapped-fg/85"
-              >#{{ track.overallRank }}</span
-            >
-            <WrappedTrackCover
-              :artist="track.artistName"
-              :track="track.trackName"
-              :spotify-track-id="track.spotifyTrackId"
-            />
-            <span class="min-w-0">
-              <NuxtLinkLocale
-                :to="trackLink(track.artistName, track.trackName)"
-                class="block truncate font-bold hover:underline"
-              >
-                {{ track.trackName }}
-              </NuxtLinkLocale>
-              <NuxtLinkLocale
-                :to="artistLink(track.artistName)"
-                class="text-wrapped-fg/80 block truncate text-sm hover:underline"
-              >
-                {{ track.artistName }}
-              </NuxtLinkLocale>
-            </span>
-            <span class="ui-nu">{{ formatDuration(track.msPlayed) }}</span>
-            <span class="ui-nu">{{ track.playCount }}</span>
-          </div>
-        </div>
-      </section>
+      <WrappedEntityTracksTable
+        v-if="type !== 'track'"
+        :tracks="tracks"
+        :playlist-name="playlistName"
+      />
     </div>
 
     <div v-else class="flex flex-col items-center gap-4 py-8 text-center">
@@ -197,7 +123,6 @@
 
 <script lang="ts" setup>
 import { ArrowLeftIcon } from "@heroicons/vue/24/outline";
-import type { WrappedSearchSelection } from "~/types/wrappedSearch";
 
 const props = defineProps<{
   type: WrappedSearchSelection["type"];
@@ -209,7 +134,7 @@ const route = useRoute();
 const router = useRouter();
 const localePath = useLocalePath();
 const month = useWrappedMonth();
-const { artistLink, trackLink } = useWrappedEntityLinks();
+const { artistLink } = useWrappedEntityLinks();
 
 const musicHistoryStore = useMusicHistoryStore();
 const { selectedYear } = storeToRefs(musicHistoryStore);
@@ -306,6 +231,7 @@ const backCategories = {
   artist: "artists",
   genre: "genres",
   track: "tracks",
+  album: "albums",
 } as const;
 
 const backLink = computed(() =>
@@ -318,28 +244,7 @@ const backLink = computed(() =>
   }),
 );
 
-const periodKeys = [
-  "primevue.monthShortJanuary",
-  "primevue.monthShortFebruary",
-  "primevue.monthShortMarch",
-  "primevue.monthShortApril",
-  "primevue.monthShortMay",
-  "primevue.monthShortJune",
-  "primevue.monthShortJuly",
-  "primevue.monthShortAugust",
-  "primevue.monthShortSeptember",
-  "primevue.monthShortOctober",
-  "primevue.monthShortNovember",
-  "primevue.monthShortDecember",
-];
-
 const resetMonth = () => {
   router.push({ query: { ...route.query, month: "all" } });
 };
-
-const periodLabel = computed(() =>
-  month.value === "all"
-    ? $t("music-history.stats.all")
-    : $t(periodKeys[month.value] ?? ""),
-);
 </script>

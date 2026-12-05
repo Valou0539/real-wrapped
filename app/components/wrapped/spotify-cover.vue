@@ -26,8 +26,6 @@
 </template>
 
 <script lang="ts" setup>
-import type { SpotifyCover } from "~~/shared/types/spotify";
-
 const props = defineProps<{ artist: string; track: string; spotifyTrackId?: string }>();
 
 const cover = shallowRef<SpotifyCover | null>(null);

@@ -8,6 +8,7 @@ vi.mock("~/utils/indexedDbStorage", () => ({
   indexedDbStorage: {
     getItem: vi.fn(),
     setItem: vi.fn(),
+    setItems: vi.fn(),
     removeItem: vi.fn(),
   },
 }));
@@ -57,6 +58,7 @@ describe("useUploadHistoryForm", () => {
     vi.clearAllMocks();
     vi.mocked(indexedDbStorage.getItem).mockResolvedValue(null);
     vi.mocked(indexedDbStorage.setItem).mockResolvedValue(undefined);
+    vi.mocked(indexedDbStorage.setItems).mockResolvedValue(undefined);
     mockExecute.mockResolvedValue({ jobId: "job-1" });
     mockCancelExecute.mockResolvedValue({ success: true });
   });
@@ -69,6 +71,10 @@ describe("useUploadHistoryForm", () => {
 
     expect(mockExecute).toHaveBeenCalledWith([track2025]);
     expect(store.jobs["job-1"]).toBe(2025);
+    expect(store.jobRevisions["job-1"]).toEqual({
+      version: useAppConfig().serverEnrichmentVersion,
+      automatic: false,
+    });
     expect(store.selectedYear).toBe(2025);
     expect(store.isImporting).toBe(false);
     expect(mockNavigateTo).toHaveBeenCalledWith("/");
@@ -138,6 +144,14 @@ describe("useUploadHistoryForm", () => {
     store.jobs["stuck-job"] = 2025;
     store.jobs["running-job"] = 2025;
     store.jobs["other-year-job"] = 2024;
+    store.jobRevisions["stuck-job"] = {
+      version: "2.0.0",
+      automatic: true,
+    };
+    store.jobRevisions["other-year-job"] = {
+      version: "2.0.0",
+      automatic: false,
+    };
 
     const { submit } = useUploadHistoryForm();
     await submitWith(submit, 2025, createFileList([track2025]));
@@ -145,6 +159,11 @@ describe("useUploadHistoryForm", () => {
     // Previous jobs for 2025 are forgotten client-side and cancelled
     // server-side (best effort); the other year is untouched.
     expect(store.jobs).toEqual({ "other-year-job": 2024, "job-1": 2025 });
+    expect(store.jobRevisions["stuck-job"]).toBeUndefined();
+    expect(store.jobRevisions["other-year-job"]).toEqual({
+      version: "2.0.0",
+      automatic: false,
+    });
     expect(mockCancelExecute).toHaveBeenCalledWith("stuck-job");
     expect(mockCancelExecute).toHaveBeenCalledWith("running-job");
     expect(mockCancelExecute).not.toHaveBeenCalledWith("other-year-job");

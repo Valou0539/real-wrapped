@@ -5,14 +5,33 @@
 </template>
 
 <script lang="ts" setup>
-import type { Slide } from "~/types/wrapped";
-
 definePageMeta({
   middleware: ["wrapped"],
   layout: false,
 });
 
-const items: Slide[] = [
+const wrappedStore = useWrappedStore();
+
+// Album slides only exist when the import carried album metadata: legacy
+// archives skip both slides entirely rather than showing placeholders.
+const hasAlbums = computed(() => wrappedStore.topAlbums.length > 0);
+
+const albumSlides: Slide[] = [
+  {
+    slug: "top-album",
+    duration: 6500,
+    bg: "#D6FF3D",
+    fg: "#121110",
+  },
+  {
+    slug: "top-albums-list",
+    duration: 8000,
+    bg: "#121110",
+    fg: "#F3EEE3",
+  },
+];
+
+const items = computed<Slide[]>(() => [
   {
     slug: "",
     duration: 4000,
@@ -67,6 +86,7 @@ const items: Slide[] = [
     bg: "#F3EEE3",
     fg: "#121110",
   },
+  ...(hasAlbums.value ? albumSlides : []),
   {
     slug: "top-genres",
     duration: 7500,
@@ -79,5 +99,5 @@ const items: Slide[] = [
     bg: "#121110",
     fg: "#F3EEE3",
   },
-];
+]);
 </script>

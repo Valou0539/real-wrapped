@@ -60,6 +60,11 @@ export const historySchema = z
       artistName: z.string().trim().min(1).max(MAX_HISTORY_TEXT_LENGTH),
       trackName: z.string().trim().min(1).max(MAX_HISTORY_TEXT_LENGTH),
       msPlayed: z.number().nonnegative(),
+      albumName: z.string().trim().min(1).max(MAX_HISTORY_TEXT_LENGTH).optional(),
+      spotifyTrackId: z
+        .string()
+        .regex(/^[A-Za-z0-9]{22}$/)
+        .optional(),
     }),
   )
   .min(1)

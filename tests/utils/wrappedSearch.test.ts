@@ -93,6 +93,88 @@ describe("wrapped search", () => {
     ]);
   });
 
+  it("aggregates spelling variants on the track detail page", () => {
+    const rows = [
+      track(
+        "Arcane",
+        "To Ashes and Blood - from the series Arcane League of Legends",
+        58000,
+      ),
+      track(
+        "Arcane",
+        "To Ashes and Blood (from the series Arcane League of Legends)",
+        31000,
+      ),
+    ];
+    const index = buildWrappedSearchIndex(rows);
+    const selection = {
+      type: "track" as const,
+      key: JSON.stringify([
+        "Arcane",
+        "To Ashes and Blood - from the series Arcane League of Legends",
+      ]),
+    };
+
+    expect(index.tracks).toHaveLength(1);
+
+    const tracks = getWrappedEntryTracks(index, selection);
+
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]).toMatchObject({
+      msPlayed: 89000,
+      playCount: 2,
+      overallRank: 1,
+    });
+  });
+
+  it("preserves credits from every play when computing an album's top tracks", () => {
+    const title =
+      "To Ashes and Blood - from the series Arcane League of Legends";
+    const album = {
+      albumName: "Arcane Soundtrack",
+      spotifyAlbumId: "a".repeat(22),
+    };
+    const index = buildWrappedSearchIndex([
+      { ...track("Arcane", title, 30000), ...album },
+      {
+        ...track("Arcane", title, 31000),
+        ...album,
+        artists: ["Arcane", "Woodkid"],
+      },
+      {
+        ...track(
+          "Arcane",
+          "To Ashes and Blood (from the series Arcane League of Legends)",
+          23000,
+        ),
+        ...album,
+        artists: ["Arcane", "League of Legends"],
+      },
+      track("Woodkid", "Solo", 52000),
+      track("Other", title, 1000),
+    ]);
+
+    const expected = {
+      msPlayed: 84000,
+      playCount: 3,
+      overallRank: 1,
+      artists: ["Arcane", "Woodkid", "League of Legends"],
+    };
+    const albumRows = getWrappedEntryTracks(index, {
+      type: "album",
+      key: index.albums[0]!.key,
+    });
+    expect(albumRows).toHaveLength(1);
+    expect(albumRows[0]).toMatchObject(expected);
+    // Artist calculations remain based on their original credited plays.
+    expect(
+      findWrappedSearchEntry(index, { type: "artist", key: "Woodkid" }),
+    ).toMatchObject({ msPlayed: 83000, playCount: 2 });
+    expect(
+      getWrappedEntryTracks(index, { type: "artist", key: "Other" })[0],
+    ).toMatchObject({ msPlayed: 1000, playCount: 1 });
+  });
+
   it("lists an artist's tracks with subgroup and overall positions", () => {
     const index = buildWrappedSearchIndex(history);
     const tracks = getWrappedEntryTracks(index, {
@@ -287,6 +369,84 @@ describe("wrapped search", () => {
     expect(
       findWrappedEntryBySlug(index, "track", "meme-titre", "wrong-artist"),
     ).toBeUndefined();
+  });
+
+  it("returns one names-only soundtrack album for twelve track performers", () => {
+    const albumName =
+      "Arcane League of Legends (Soundtrack from the Animated Series)";
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      ...track(`Performer ${i}`, `Song ${i}`, 1000),
+      albumName,
+    }));
+    const index = buildWrappedSearchIndex(rows);
+    const results = searchWrappedIndex(index, albumName).filter(
+      (entry) => entry.type === "album",
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      name: albumName,
+      msPlayed: 12000,
+      playCount: 12,
+      artists: rows.map((row) => row.artistName),
+    });
+    expect(searchWrappedIndex(index, "Performer 11")).toContainEqual(
+      results[0],
+    );
+    expect(
+      getWrappedEntryTracks(index, {
+        type: "album",
+        key: results[0]!.key,
+      }),
+    ).toHaveLength(12);
+  });
+
+  it("matches albums by title or artist and yields only that album's tracks", () => {
+    const albumId = "a".repeat(22);
+    const albumHistory = [
+      {
+        ...track("Élodie", "Intro", 50000),
+        albumName: "First Album",
+        spotifyAlbumId: albumId,
+      },
+      {
+        ...track("Élodie", "Outro", 30000),
+        albumName: "First Album",
+        spotifyAlbumId: albumId,
+      },
+      {
+        ...track("Élodie", "Single", 40000),
+        albumName: "Second Album",
+      },
+      track("Élodie", "No album song", 20000),
+    ];
+    const index = buildWrappedSearchIndex(albumHistory);
+
+    const byTitle = searchWrappedIndex(index, "first album");
+    expect(byTitle).toEqual([
+      expect.objectContaining({
+        type: "album",
+        name: "First Album",
+        subtitle: "Élodie",
+        rank: 1,
+        spotifyAlbumId: albumId,
+      }),
+    ]);
+    expect(
+      searchWrappedIndex(index, "elodie").some(
+        (entry) => entry.type === "album",
+      ),
+    ).toBe(true);
+
+    const key = byTitle[0]!.key;
+    const tracks = getWrappedEntryTracks(index, { type: "album", key });
+    expect(tracks.map((item) => item.trackName).sort()).toEqual([
+      "Intro",
+      "Outro",
+    ]);
+    // A missing album key yields nothing rather than every track.
+    expect(
+      getWrappedEntryTracks(index, { type: "album", key: "missing" }),
+    ).toEqual([]);
   });
 
   it("handles empty scopes and missing selections", () => {

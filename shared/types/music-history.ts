@@ -3,6 +3,13 @@ export interface MusicHistoryTrack {
   artistName: string;
   trackName: string;
   msPlayed: number;
+  /** Album title from an extended-format export, when present. */
+  albumName?: string;
+  /**
+   * Spotify track id from an extended-format export, or resolved at import.
+   * Absent when the track could not be resolved.
+   */
+  spotifyTrackId?: string;
 }
 
 export interface EnhancedMusicHistoryTrack extends MusicHistoryTrack {
@@ -13,11 +20,8 @@ export interface EnhancedMusicHistoryTrack extends MusicHistoryTrack {
    * back to `[artistName]`.
    */
   artists?: string[];
-  /**
-   * Spotify track id resolved at import for collab-hint tracks (used to build
-   * playlists without re-searching). Absent on unresolved or plain tracks.
-   */
-  spotifyTrackId?: string;
+  /** Spotify album id resolved at import, when the album was matched. */
+  spotifyAlbumId?: string;
   /** Legacy archive field, not emitted by new imports. */
   cover?: string;
 }

@@ -1,5 +1,3 @@
-import type { TopArtist, TopDate, TopGenre, TopTrack } from "~/types/wrapped";
-
 export const computeDailyMsPlayed = (
   history: EnhancedMusicHistoryTrack[],
 ): Record<string, number> => {
@@ -92,20 +90,52 @@ export const computeTopArtists = (
     .sort((a, b) => b.msPlayed - a.msPlayed);
 };
 
+// Punctuation-insensitive title identity: exports spell the same song
+// "- from the series …" in some rows and "(from the series …)" in others,
+// which would otherwise split one recording into two stats entries.
+export const normalizeTrackTitle = (value: string): string =>
+  value
+    .normalize("NFKC")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[()\[\]\-–—]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+const normalizeTrackArtist = (value: string): string =>
+  value
+    .normalize("NFKC")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+export const normalizedTrackKey = (
+  artistName: string,
+  trackName: string,
+): string =>
+  JSON.stringify([
+    normalizeTrackArtist(artistName),
+    normalizeTrackTitle(trackName),
+  ]);
+
 export const computeTopTracks = (
   history: EnhancedMusicHistoryTrack[],
 ): TopTrack[] => {
   if (!history.length) return [];
 
-  const map = history.reduce<Record<string, TopTrack>>((acc, track) => {
+  // First pass: exact artist+title groups, so each spelling variant keeps its
+  // own enrichment metadata (credits, Spotify id).
+  const exact = new Map<string, TopTrack>();
+  for (const track of history) {
     const key = `${track.artistName}::${track.trackName}`;
-
-    if (!acc[key]) {
-      acc[key] = {
+    const existing = exact.get(key);
+    if (!existing) {
+      exact.set(key, {
         trackName: track.trackName,
         artistName: track.artistName,
-        // Resolution is consistent per artist+track key, so carrying the
-        // first occurrence's credited artists and Spotify id is enough.
         ...(track.artists?.length ? { artists: track.artists } : {}),
         ...(track.spotifyTrackId
           ? { spotifyTrackId: track.spotifyTrackId }
@@ -113,20 +143,57 @@ export const computeTopTracks = (
         msPlayed: track.msPlayed,
         playCount: 1,
         firstPlayDate: track.endTime,
-      };
+      });
     } else {
-      acc[key].msPlayed += track.msPlayed;
-      acc[key].playCount += 1;
-
-      if (new Date(track.endTime) < new Date(acc[key].firstPlayDate)) {
-        acc[key].firstPlayDate = track.endTime;
+      existing.msPlayed += track.msPlayed;
+      existing.playCount += 1;
+      if (new Date(track.endTime) < new Date(existing.firstPlayDate)) {
+        existing.firstPlayDate = track.endTime;
       }
     }
+  }
 
-    return acc;
-  }, {});
+  // Second pass: merge spelling variants sharing a normalized identity. The
+  // displayed spelling is the most-played one; credits and Spotify id come
+  // from the most-played variant that carries them.
+  const merged = new Map<string, TopTrack[]>();
+  for (const variant of exact.values()) {
+    const key = normalizedTrackKey(variant.artistName, variant.trackName);
+    const group = merged.get(key);
+    if (group) group.push(variant);
+    else merged.set(key, [variant]);
+  }
 
-  return Object.values(map).sort((a, b) => b.msPlayed - a.msPlayed);
+  return [...merged.values()]
+    .map((variants) => {
+      const byMsPlayed = [...variants].sort((a, b) => b.msPlayed - a.msPlayed);
+      const display = byMsPlayed[0] as TopTrack;
+      const withCredits = byMsPlayed.find((variant) => variant.artists?.length);
+      const withSpotifyId = byMsPlayed.find(
+        (variant) => variant.spotifyTrackId,
+      );
+      return {
+        trackName: display.trackName,
+        artistName: display.artistName,
+        ...(withCredits?.artists ? { artists: withCredits.artists } : {}),
+        ...(withSpotifyId?.spotifyTrackId
+          ? { spotifyTrackId: withSpotifyId.spotifyTrackId }
+          : {}),
+        msPlayed: variants.reduce((acc, variant) => acc + variant.msPlayed, 0),
+        playCount: variants.reduce(
+          (acc, variant) => acc + variant.playCount,
+          0,
+        ),
+        firstPlayDate: variants.reduce(
+          (earliest, variant) =>
+            new Date(variant.firstPlayDate) < new Date(earliest)
+              ? variant.firstPlayDate
+              : earliest,
+          variants[0]?.firstPlayDate ?? "",
+        ),
+      };
+    })
+    .sort((a, b) => b.msPlayed - a.msPlayed);
 };
 
 export const computeTopGenres = (

@@ -82,6 +82,35 @@ describe("enhance-history routes hardening", () => {
     expect(getJob(response.jobId)?.ownerKey).toBe("203.0.113.20");
   });
 
+  it("accepts optional album metadata and rejects malformed track ids", async () => {
+    const blockerId = createJob([track()], "198.51.100.10");
+    const blocker = getJob(blockerId);
+    if (!blocker) throw new Error("missing blocker job");
+    blocker.status = "processing";
+
+    const enriched = {
+      ...track(),
+      albumName: "The Album",
+      spotifyTrackId: "t".repeat(22),
+    };
+    const response = (await postHandler(
+      createPostEvent([enriched], { ip: "203.0.113.21" }),
+    )) as { jobId: string };
+    expect(response.jobId).toEqual(expect.any(String));
+    expect(getJob(response.jobId)?.tracks[0]).toMatchObject({
+      albumName: "The Album",
+      spotifyTrackId: "t".repeat(22),
+    });
+
+    await expect(
+      postHandler(
+        createPostEvent([{ ...track(), spotifyTrackId: "not-a-spotify-id" }], {
+          ip: "203.0.113.22",
+        }),
+      ),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
   it("rejects histories above the entry limit with 400", async () => {
     const entry = track("A", "T");
     const tracks = Array.from({ length: MAX_HISTORY_ENTRIES + 1 }, () => entry);

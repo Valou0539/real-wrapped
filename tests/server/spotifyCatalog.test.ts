@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -398,6 +399,52 @@ describe("createSpotifyCatalog", () => {
     expect(await catalog.findTrackArtists("Artist", "Song 2")).toBeNull();
   });
 
+  it("prefers the album release over the single for equal matches", async () => {
+    fetchMock
+      .mockResolvedValueOnce(token())
+      // Search returns the single first, then the album version of the same
+      // recording.
+      .mockResolvedValueOnce(
+        search(
+          {
+            ...item("Guns for Hire", "Woodkid", {
+              album_type: "single",
+              name: "Guns for Hire",
+            }),
+            id: "s".repeat(22),
+          },
+          {
+            ...item("Guns for Hire", "Woodkid", {
+              album_type: "album",
+              name: "Arcane League of Legends",
+            }),
+            id: "a".repeat(22),
+          },
+        ),
+      )
+      // Compilation beats the single but loses to the album.
+      .mockResolvedValueOnce(
+        search(
+          {
+            ...item("Song", "Artist", { album_type: "single" }),
+            id: "s".repeat(22),
+          },
+          {
+            ...item("Song", "Artist", { album_type: "compilation" }),
+            id: "c".repeat(22),
+          },
+        ),
+      );
+    const catalog = createSpotifyCatalog(options);
+
+    const resolution = await catalog.findTrack("Woodkid", "Guns for Hire");
+    expect(resolution?.id).toBe("a".repeat(22));
+    expect(resolution?.albumName).toBe("Arcane League of Legends");
+
+    const second = await catalog.findTrack("Artist", "Song");
+    expect(second?.id).toBe("c".repeat(22));
+  });
+
   it("caches track artists and shares concurrent lookups", async () => {
     fetchMock.mockImplementation(async (url: string) =>
       isToken(url)
@@ -572,8 +619,10 @@ describe("createSpotifyCatalog", () => {
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
-it("fetches the cover directly by Spotify track id without searching", async () => {
-    fetchMock.mockResolvedValueOnce(token()).mockResolvedValueOnce(item("Song", "Artist"));
+  it("fetches the cover directly by Spotify track id without searching", async () => {
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(item("Song", "Artist"));
 
     const cover = await createSpotifyCatalog(options).findCoverById(
       "t".repeat(22),
@@ -581,7 +630,9 @@ it("fetches the cover directly by Spotify track id without searching", async () 
 
     expect(cover).toEqual({ imageUrl: IMAGE, albumUrl: ALBUM });
     const [trackUrl, trackInit] = fetchMock.mock.calls[1];
-    expect(trackUrl).toBe(`https://api.spotify.com/v1/tracks/${"t".repeat(22)}`);
+    expect(trackUrl).toBe(
+      `https://api.spotify.com/v1/tracks/${"t".repeat(22)}`,
+    );
     expect(trackInit.query).toEqual({ market: "FR" });
     expect(trackInit.headers.Authorization).toBe("Bearer tok");
     expect(
@@ -622,7 +673,9 @@ it("fetches the cover directly by Spotify track id without searching", async () 
   });
 
   it("caches covers fetched by id and deduplicates concurrent lookups", async () => {
-    fetchMock.mockResolvedValueOnce(token()).mockResolvedValueOnce(item("Song", "Artist"));
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(item("Song", "Artist"));
     const catalog = createSpotifyCatalog(options);
     const [a, b] = await Promise.all([
       catalog.findCoverById("t".repeat(22)),
@@ -679,7 +732,113 @@ it("fetches the cover directly by Spotify track id without searching", async () 
     expect(byId).toEqual(cover);
     expect(tokenCalls()).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[1][0]).toBe("https://api.spotify.com/v1/search");
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      "https://api.spotify.com/v1/search",
+    );
+  });
+
+  it("exposes album metadata on track resolution and seeds the album cover", async () => {
+    const album = {
+      id: "c".repeat(22),
+      name: "The Album",
+      images: [{ url: IMAGE }],
+      external_urls: { spotify: ALBUM },
+    };
+    fetchMock.mockImplementation(async (url: string) =>
+      isToken(url)
+        ? token()
+        : search({
+            id: "t".repeat(22),
+            name: "Song",
+            artists: [{ name: "Artist" }],
+            album,
+          }),
+    );
+    const catalog = createSpotifyCatalog(options);
+
+    expect(await catalog.findTrack("Artist", "Song")).toEqual({
+      id: "t".repeat(22),
+      artists: ["Artist"],
+      albumName: "The Album",
+      spotifyAlbumId: "c".repeat(22),
+    });
+    expect(await catalog.findTrackById("t".repeat(22))).toEqual({
+      id: "t".repeat(22),
+      artists: ["Artist"],
+      albumName: "The Album",
+      spotifyAlbumId: "c".repeat(22),
+    });
+    // The album cover was seeded by the search resolution: no extra upstream
+    // call is needed to serve it by album id.
+    expect(await catalog.findAlbumCoverById("c".repeat(22))).toEqual({
+      imageUrl: IMAGE,
+      albumUrl: ALBUM,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("resolves a track directly by id with its album metadata", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      isToken(url)
+        ? token()
+        : {
+            id: "t".repeat(22),
+            name: "Song",
+            artists: [{ name: "Artist" }, { name: "Guest" }],
+            album: {
+              id: "c".repeat(22),
+              name: "The Album",
+              images: [{ url: IMAGE }],
+              external_urls: { spotify: ALBUM },
+            },
+          },
+    );
+    const catalog = createSpotifyCatalog(options);
+
+    expect(await catalog.findTrackById("t".repeat(22))).toEqual({
+      id: "t".repeat(22),
+      artists: ["Artist", "Guest"],
+      albumName: "The Album",
+      spotifyAlbumId: "c".repeat(22),
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      `https://api.spotify.com/v1/tracks/${"t".repeat(22)}`,
+    );
+    // The direct projection is shared: the cover lookup by id needs no new GET.
+    expect(await catalog.findCoverById("t".repeat(22))).toEqual({
+      imageUrl: IMAGE,
+      albumUrl: ALBUM,
+    });
+    expect(await catalog.findAlbumCoverById("c".repeat(22))).toEqual({
+      imageUrl: IMAGE,
+      albumUrl: ALBUM,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches an album cover directly by album id when not seeded", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      isToken(url)
+        ? token()
+        : {
+            id: "c".repeat(22),
+            name: "The Album",
+            images: [{ url: IMAGE }],
+            external_urls: { spotify: ALBUM },
+          },
+    );
+    const catalog = createSpotifyCatalog(options);
+
+    expect(await catalog.findAlbumCoverById("c".repeat(22))).toEqual({
+      imageUrl: IMAGE,
+      albumUrl: ALBUM,
+    });
+    expect(fetchMock.mock.calls[1][0]).toBe(
+      `https://api.spotify.com/v1/albums/${"c".repeat(22)}`,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await catalog.findAlbumCoverById("../evil")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("keeps pairs containing pipes distinct", async () => {
@@ -719,6 +878,112 @@ it("fetches the cover directly by Spotify track id without searching", async () 
     });
 
     const persistedOptions = () => ({ ...options, cacheFilePath });
+
+    const storageKey = (key: string) =>
+      createHash("sha256").update(`FR\n${key}`).digest("hex");
+
+    it.each([false, true])(
+      "reuses an old search snapshot by ID with zero upstream calls (cached miss: %s)",
+      async (cachedMiss) => {
+        const title =
+          "To Ashes and Blood - from the series Arcane League of Legends";
+        fetchMock.mockImplementation(async (url: string) =>
+          isToken(url)
+            ? token()
+            : search({
+                id: "t".repeat(22),
+                name: title,
+                artists: [{ name: "Arcane" }, { name: "Woodkid" }],
+                // Metadata remains reusable even without a cover.
+                album: { id: "a".repeat(22), name: "Arcane Album" },
+              }),
+        );
+        const first = createSpotifyCatalog(persistedOptions());
+        const expected = await first.findTrack("Arcane", title);
+        await first.flushCache();
+
+        const snapshot = JSON.parse(await readFile(cacheFilePath, "utf8"));
+        const idKey = storageKey(`track-id:${"t".repeat(22)}`);
+        const originalExpiry = snapshot.entries[idKey].expiresAt;
+        delete snapshot.entries[idKey];
+        // Simulate the old format: only the search entry, optionally with a
+        // failed direct lookup that must not hide a successful search.
+        if (cachedMiss) {
+          snapshot.entries[idKey] = { value: null, expiresAt: originalExpiry };
+        }
+        await writeFile(cacheFilePath, JSON.stringify(snapshot));
+        vi.setSystemTime(new Date("2024-01-01T12:00:00Z"));
+        fetchMock.mockReset();
+        fetchMock.mockRejectedValue(new Error("no upstream expected"));
+
+        const second = createSpotifyCatalog(persistedOptions());
+        expect(
+          await second.findTrackById("t".repeat(22), {
+            artistName: "Arcane",
+            trackName: title,
+            patient: true,
+          }),
+        ).toEqual(expected);
+        expect(fetchMock).not.toHaveBeenCalled();
+        await second.flushCache();
+        const migrated = JSON.parse(await readFile(cacheFilePath, "utf8"));
+        expect(migrated.version).toBe(snapshot.version);
+        expect(migrated.entries[idKey].expiresAt).toBe(originalExpiry);
+        expect(
+          Object.keys(snapshot.entries).every(
+            (key) =>
+              key === idKey ||
+              JSON.stringify(migrated.entries[key]) ===
+                JSON.stringify(snapshot.entries[key]),
+          ),
+        ).toBe(true);
+
+        // The persisted alias works after restart without artist/title hints.
+        const third = createSpotifyCatalog(persistedOptions());
+        expect(await third.findTrackById("t".repeat(22))).toEqual(expected);
+        expect(fetchMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["different ID", "expired", "different market"])(
+      "does not reuse an incompatible search snapshot: %s",
+      async (reason) => {
+        fetchMock.mockImplementation(async (url: string) =>
+          isToken(url) ? token() : search(item("Song", "Artist")),
+        );
+        const first = createSpotifyCatalog(persistedOptions());
+        await first.findTrack("Artist", "Song");
+        await first.flushCache();
+        const snapshot = JSON.parse(await readFile(cacheFilePath, "utf8"));
+        delete snapshot.entries[storageKey(`track-id:${"t".repeat(22)}`)];
+        await writeFile(cacheFilePath, JSON.stringify(snapshot));
+        if (reason === "expired") {
+          vi.setSystemTime(new Date("2024-01-02T00:01:00Z"));
+        }
+        fetchMock.mockReset();
+        const requestedId = (reason === "different ID" ? "u" : "t").repeat(22);
+        fetchMock.mockImplementation(async (url: string) =>
+          isToken(url)
+            ? token()
+            : { ...item("Song", "Artist"), id: requestedId },
+        );
+        const second = createSpotifyCatalog({
+          ...persistedOptions(),
+          ...(reason === "different market" ? { market: "GB" } : {}),
+        });
+        expect(
+          await second.findTrackById(requestedId, {
+            artistName: "Artist",
+            trackName: "Song",
+          }),
+        ).toMatchObject({ id: requestedId });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1]?.[0]).toBe(
+          `https://api.spotify.com/v1/tracks/${requestedId}`,
+        );
+        await second.flushCache();
+      },
+    );
 
     it("restores hits and misses on a new instance, then expires them", async () => {
       fetchMock.mockImplementation(async (url: string, init: any) => {
@@ -770,7 +1035,10 @@ it("fetches the cover directly by Spotify track id without searching", async () 
       await seeding.flushCache();
       const snapshot = JSON.parse(await readFile(cacheFilePath, "utf8"));
       expect(Object.keys(snapshot.entries).length).toBeGreaterThan(0);
-      await writeFile(cacheFilePath, JSON.stringify({ ...snapshot, version: 0 }));
+      await writeFile(
+        cacheFilePath,
+        JSON.stringify({ ...snapshot, version: 0 }),
+      );
 
       fetchMock.mockReset();
       fetchMock.mockRejectedValue(httpError(503));
@@ -780,7 +1048,7 @@ it("fetches the cover directly by Spotify track id without searching", async () 
       });
 
       const replaced = JSON.parse(await readFile(cacheFilePath, "utf8"));
-      expect(replaced).toEqual({ version: 1, entries: {} });
+      expect(replaced).toEqual({ version: 3, entries: {} });
     });
 
     it("keeps working from memory when the snapshot cannot be written", async () => {

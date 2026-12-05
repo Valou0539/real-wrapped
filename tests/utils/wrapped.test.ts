@@ -269,6 +269,53 @@ describe("wrapped utils", () => {
         expect(track.artists).toBeUndefined();
       });
     });
+
+    it("merges dash/parenthesis spelling variants of one song into a single track", () => {
+      const result = computeTopTracks([
+        createTrack({
+          artistName: "Arcane",
+          trackName:
+            "To Ashes and Blood - from the series Arcane League of Legends",
+          msPlayed: 58000,
+          endTime: "2023-01-02T10:00:00Z",
+        }),
+        createTrack({
+          artistName: "Arcane",
+          trackName:
+            "To Ashes and Blood (from the series Arcane League of Legends)",
+          msPlayed: 31000,
+          endTime: "2023-01-01T10:00:00Z",
+          artists: ["Woodkid", "Arcane", "League of Legends"],
+          spotifyTrackId: "t".repeat(22),
+        }),
+      ]);
+
+      expect(result).toHaveLength(1);
+      expect(result[0]).toMatchObject({
+        msPlayed: 89000,
+        playCount: 2,
+        firstPlayDate: "2023-01-01T10:00:00Z",
+        artists: ["Woodkid", "Arcane", "League of Legends"],
+        spotifyTrackId: "t".repeat(22),
+      });
+      // The displayed spelling is the most-played variant.
+      expect(result[0]?.trackName).toBe(
+        "To Ashes and Blood - from the series Arcane League of Legends",
+      );
+    });
+
+    it("keeps same-title songs by different artists distinct", () => {
+      const result = computeTopTracks([
+        createTrack({ artistName: "Johnny Cash", trackName: "Hurt" }),
+        createTrack({
+          artistName: "Nine Inch Nails",
+          trackName: "Hurt",
+          msPlayed: 50000,
+        }),
+      ]);
+
+      expect(result).toHaveLength(2);
+    });
   });
 
   describe("computeTopGenres", () => {

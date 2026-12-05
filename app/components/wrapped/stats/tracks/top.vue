@@ -97,8 +97,6 @@
 </template>
 
 <script lang="ts" setup>
-import type { TopTrack } from "~/types/wrapped";
-
 const props = defineProps<{ top: TopTrack[]; month: number | "all" }>();
 
 const { trackLink } = useWrappedEntityLinks();

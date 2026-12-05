@@ -38,14 +38,18 @@
         "fetch-job": "Impossible de joindre le serveur. Votre import est toujours en cours.",
         "save-job": "L'historique importé n'a pas pu être sauvegardé sur cet appareil.",
         "load-history": "Votre historique sauvegardé n'a pas pu être lu. Veuillez réessayer.",
-        "missing-job": "La tâche d'import est introuvable."
+        "missing-job": "La tâche d'import est introuvable.",
+        "reprocess": "La mise à jour de votre historique n'a pas pu aboutir. Vos données précédentes sont conservées. Rechargez la page pour réessayer."
       },
       "dropzone": "Glissez-déposez vos fichiers ici",
       "dropzone-alt": "ou sélectionnez-en plusieurs",
       "progress": "Progression",
       "queue-chip": "En file d'attente",
       "processing-chip": "Traitement",
-      "error-chip": "Erreur"
+      "error-chip": "Erreur",
+      "reprocessing": "Nous mettons à jour votre historique {year} avec les dernières données disponibles.",
+      "reprocessing-chip": "Mise à jour",
+      "job-reprocess-year": "Mise à jour de {year}"
     },
     "reset": {
       "confirm": {
@@ -87,6 +91,7 @@
       "load-error": "Impossible de lire votre historique. Réessayez.",
       "tracks-count": "Titres ({count})",
       "artists-count": "Artistes ({count})",
+      "albums-count": "Albums ({count})",
       "genres-count": "Genres ({count})",
       "load-more": "Afficher {count} de plus",
       "back": "Retour aux résultats",
@@ -109,7 +114,20 @@
       "all": "Tout",
       "tracks": "Titres",
       "artists": "Artistes",
+      "albums": "Albums",
       "genres": "Genres",
+      "albums-legacy": "Aucun album pour cette période. Réimportez votre historique avec les fichiers étendus de Spotify pour retrouver vos albums.",
+      "albumsTable": {
+        "title": "Top {count} albums",
+        "columns": {
+          "position": "#",
+          "album": "Album",
+          "artist": "Artiste",
+          "playTime": "Temps d'écoute",
+          "plays": "Lectures",
+          "firstPlay": "Première lecture"
+        }
+      },
       "tracksTable": {
         "title": "Top {count} titres",
         "columns": {
@@ -156,6 +174,13 @@
           "plays": "Lectures"
         }
       },
+      "albumsGlobal": {
+        "cards": {
+          "totalPlayTime": "Temps d'écoute total",
+          "totalAlbums": "Nombre d'albums",
+          "totalPlayCount": "Nombre de lectures"
+        }
+      },
       "genresGlobal": {
         "cards": {
           "totalPlayTime": "Temps d'écoute total",
@@ -174,6 +199,8 @@
         "name-month": "Top titres {month} {year}",
         "name-artists": "Top artistes {year}",
         "name-artists-month": "Top artistes {month} {year}",
+        "name-albums": "Top albums {year}",
+        "name-albums-month": "Top albums {month} {year}",
         "name-entity": "Top titres {name} {year}",
         "name-entity-month": "Top titres {name} {month} {year}",
         "dialog-title": "Créer la playlist Spotify",

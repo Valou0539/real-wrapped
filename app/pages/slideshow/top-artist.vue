@@ -61,8 +61,6 @@
 </template>
 
 <script lang="ts" setup>
-import { formatDuration } from "~/utils/formatters";
-
 const { style } = useAnimationOnLoad();
 const store = useWrappedStore();
 

@@ -1,3 +1,5 @@
+import type { MaybeRefOrGetter } from "vue";
+
 const parseMonth = (value: unknown): number | "all" => {
   const month = Number(value);
 
@@ -12,9 +14,25 @@ export const useWrappedMonth = () => {
   return computed<number | "all">(() => parseMonth(route.query.month));
 };
 
+export const useWrappedAlbums = (
+  month: MaybeRefOrGetter<number | "all"> = useWrappedMonth(),
+) => {
+  const musicHistoryStore = useMusicHistoryStore();
+  return computed(() =>
+    buildWrappedAlbumIndex(musicHistoryStore.history ?? [], toValue(month)),
+  );
+};
+
 export const useWrappedEntityLinks = () => {
   const route = useRoute();
   const localePath = useLocalePath();
+
+  const albumLink = (key: string) =>
+    localePath({
+      name: "albums-key",
+      params: { key },
+      query: { month: route.query.month },
+    });
 
   const artistLink = (name: string) =>
     localePath({
@@ -40,5 +58,5 @@ export const useWrappedEntityLinks = () => {
       query: { month: route.query.month },
     });
 
-  return { artistLink, genreLink, trackLink };
+  return { albumLink, artistLink, genreLink, trackLink };
 };

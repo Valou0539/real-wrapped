@@ -6,10 +6,12 @@ import type {
   WrappedSearchSelection,
 } from "../types/wrappedSearch";
 import { filterHistoryByMonth } from "./history";
+import { buildWrappedAlbumIndex, computeAlbumTopTracks } from "./wrappedAlbums";
 import {
   computeTopArtists,
   computeTopGenres,
   computeTopTracks,
+  normalizedTrackKey,
 } from "./wrapped";
 
 const trackKey = (artistName: string, trackName: string) =>
@@ -22,6 +24,9 @@ export const buildWrappedSearchIndex = (
   history: EnhancedMusicHistoryTrack[],
   month: number | "all" = "all",
 ): WrappedSearchIndex => {
+  // Album identities resolve against the whole year: build before the month
+  // filter narrows the history.
+  const { albums, tracksByAlbum } = buildWrappedAlbumIndex(history, month);
   if (month !== "all") history = filterHistoryByMonth(history, month);
   const tracks = computeTopTracks(history).map((track, index) => ({
     ...track,
@@ -42,9 +47,7 @@ export const buildWrappedSearchIndex = (
       name: track.trackName,
       subtitle: track.artistName,
       ...(track.artists?.length ? { artists: track.artists } : {}),
-      ...(track.spotifyTrackId
-        ? { spotifyTrackId: track.spotifyTrackId }
-        : {}),
+      ...(track.spotifyTrackId ? { spotifyTrackId: track.spotifyTrackId } : {}),
       rank: track.rank,
       msPlayed: track.msPlayed,
       playCount: track.playCount,
@@ -67,8 +70,19 @@ export const buildWrappedSearchIndex = (
       msPlayed: genre.msPlayed,
       playCount: genre.playCount,
     })),
+    ...albums.map((album) => ({
+      type: "album" as const,
+      key: album.key,
+      name: album.albumName,
+      subtitle: album.artists.join(", "),
+      artists: album.artists,
+      ...(album.spotifyAlbumId ? { spotifyAlbumId: album.spotifyAlbumId } : {}),
+      rank: album.rank,
+      msPlayed: album.msPlayed,
+      playCount: album.playCount,
+    })),
   ];
-  return { history, tracks, artists, genres, entries };
+  return { history, tracks, artists, genres, albums, tracksByAlbum, entries };
 };
 
 export const searchWrappedIndex = (
@@ -121,13 +135,20 @@ export const getWrappedEntryTracks = (
   index: WrappedSearchIndex,
   entry: WrappedSearchSelection,
 ): WrappedDetailTrack[] => {
+  // Ranks and detail rows match on the punctuation-insensitive identity, so
+  // spelling variants of one song stay aggregated on the detail page too.
   const overallRanks = new Map(
     index.tracks.map((track) => [
-      trackKey(track.artistName, track.trackName),
+      normalizedTrackKey(track.artistName, track.trackName),
       track.rank,
     ]),
   );
-  const history = index.history.filter((track) => {
+  const history = (
+    entry.type === "album"
+      ? (index.tracksByAlbum.get(entry.key) ?? [])
+      : index.history
+  ).filter((track) => {
+    if (entry.type === "album") return true;
     if (entry.type === "artist") {
       // Featuring credits: an artist resolved in the track's credited artist
       // list sees those plays in their detail page too.
@@ -136,12 +157,19 @@ export const getWrappedEntryTracks = (
       );
     }
     if (entry.type === "genre") return track.genres?.includes(entry.key);
-    return trackKey(track.artistName, track.trackName) === entry.key;
+    const [artistName, trackName] = JSON.parse(entry.key) as [string, string];
+    const wanted = normalizedTrackKey(artistName, trackName);
+    return normalizedTrackKey(track.artistName, track.trackName) === wanted;
   });
-  return computeTopTracks(history).map((track, position) => ({
+  const tracks =
+    entry.type === "album"
+      ? computeAlbumTopTracks(history)
+      : computeTopTracks(history);
+  return tracks.map((track, position) => ({
     ...track,
     rank: position + 1,
     overallRank:
-      overallRanks.get(trackKey(track.artistName, track.trackName)) ?? 0,
+      overallRanks.get(normalizedTrackKey(track.artistName, track.trackName)) ??
+      0,
   }));
 };

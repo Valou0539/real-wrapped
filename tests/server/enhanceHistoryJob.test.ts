@@ -3,6 +3,7 @@
 // app would crash because useRuntimeConfig is mocked below.
 import { mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { MusicHistoryTrack } from "../../shared/types/music-history";
 
 const fetchMock = vi.hoisted(() => vi.fn());
 mockNuxtImport("$fetch", () => fetchMock);
@@ -56,10 +57,19 @@ const trackSearches = () =>
   searchCalls().filter(([, init]) =>
     (init as SearchInit)?.query?.q?.startsWith("track:"),
   );
-const trackItem = (name: string, artists: string[]) => ({
+const trackItem = (name: string, artists: string[], album?: object) => ({
   id: "t".repeat(22),
   name,
   artists: artists.map((artist) => ({ name: artist })),
+  ...(album ? { album } : {}),
+});
+const albumPayload = (name: string) => ({
+  id: "c".repeat(22),
+  name,
+  images: [{ url: "https://i.scdn.co/image/abc" }],
+  external_urls: {
+    spotify: "https://open.spotify.com/album/" + "c".repeat(22),
+  },
 });
 const tracksPayload = (...items: unknown[]) => ({ tracks: { items } });
 
@@ -72,7 +82,7 @@ const importJobService = async () => {
   return import("../../server/services/enhance-history/job.service");
 };
 
-const runJob = async (tracks: ReturnType<typeof track>[]) => {
+const runJob = async (tracks: MusicHistoryTrack[]) => {
   const service = await importJobService();
   const jobId = service.createJob(tracks);
   await service.startProcessing(jobId);
@@ -116,9 +126,10 @@ describe("enhance-history job genre enrichment", () => {
     expect(rows[1]?.genres).toEqual(["french house", "filter house"]);
     expect(rows[2]?.genres).toEqual([]);
     // One search per unique artist, not per track.
-    expect(searchesFor("Daft Punk")).toHaveLength(1);
-    expect(searchesFor("Unknown Artist")).toHaveLength(1);
-    expect(searchCalls()).toHaveLength(2);
+    expect(artistSearches()).toHaveLength(2);
+    expect(
+      artistSearches().map(([, init]) => (init as SearchInit).query?.q),
+    ).toEqual(['artist:"Daft Punk"', 'artist:"Unknown Artist"']);
   });
 
   it("prefers the admin catalog over Spotify, including explicit empty opt-outs", async () => {
@@ -148,9 +159,13 @@ describe("enhance-history job genre enrichment", () => {
     // Explicit empty opt-out: no Spotify fallback for this track.
     expect(rows[1]?.genres).toEqual([]);
     expect(rows[2]?.genres).toEqual(["spotted"]);
-    // The admin-mapped artist is never searched on Spotify.
-    expect(searchesFor("Admin Artist")).toHaveLength(0);
-    expect(searchCalls()).toHaveLength(1);
+    // The admin-mapped artist is never searched for genres on Spotify.
+    expect(artistSearches()).toHaveLength(1);
+    expect(
+      artistSearches().filter(([, init]) =>
+        (init as SearchInit)?.query?.q?.includes("Admin Artist"),
+      ),
+    ).toHaveLength(0);
   });
 
   it("reaches progress 100 and preserves the original track fields", async () => {
@@ -190,8 +205,10 @@ describe("enhance-history job genre enrichment", () => {
 
   it("completes with empty genres when Spotify searches fail", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    fetchMock.mockImplementation(async (url: string) => {
+    fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
       if (isToken(url)) return token();
+      // Track resolutions succeed empty so only the 5 artist lookups fail.
+      if (init?.query?.q?.startsWith("track:")) return tracksPayload();
       // 403 is non-retryable even in patient mode, keeping this test fast.
       throw httpError(403);
     });
@@ -211,7 +228,12 @@ describe("enhance-history job genre enrichment", () => {
     expect(job?.result?.every((row) => row.genres.length === 0)).toBe(true);
     // 5 errors stay under the consecutive-error threshold: everything was
     // attempted, nothing is skipped, and no error is rethrown into the job.
-    expect(warn).not.toHaveBeenCalled();
+    // The first failures are sampled to the console for diagnosability,
+    // capped at three lines per job.
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(
+      "Spotify enrichment lookup failed",
+    );
     expect(artistSearches()).toHaveLength(5);
   });
 
@@ -265,13 +287,16 @@ describe("enhance-history job genre enrichment", () => {
       expect(row.artists).toEqual(["Air", "Beth Hirsch"]);
       expect(row.spotifyTrackId).toBe("t".repeat(22));
     }
-    // Non-feat tracks never get the field.
+    // Unmatched tracks keep no resolved credits.
     expect(rows[3]).not.toHaveProperty("artists");
     // Genre enrichment still works alongside.
     expect(rows[0]?.genres).toEqual(["downtempo"]);
     // One track search per unique pair, not per play.
-    expect(trackSearches()).toHaveLength(1);
-    expect(trackSearches()[0]?.[1]?.query?.q).toBe(
+    const pairSearches = trackSearches().filter(([, init]) =>
+      (init as SearchInit)?.query?.q?.includes("All I Need"),
+    );
+    expect(pairSearches).toHaveLength(1);
+    expect(pairSearches[0]?.[1]?.query?.q).toBe(
       'track:"All I Need (feat. Beth Hirsch)" artist:"Air"',
     );
     // The featuring artist is never searched for genres: the only artist
@@ -368,9 +393,13 @@ describe("enhance-history job genre enrichment", () => {
       "Arcane",
       "League of Legends",
     ]);
-    // Plain titles without any collab hint are never searched.
+    // Unmatched tracks keep no resolved credits.
     expect(rows[1]).not.toHaveProperty("artists");
-    expect(trackSearches()).toHaveLength(1);
+    expect(
+      trackSearches().filter(([, init]) =>
+        (init as SearchInit)?.query?.q?.includes("Guns for Hire"),
+      ),
+    ).toHaveLength(1);
   });
 
   it("counts both work kinds in one shared progress total", async () => {
@@ -391,7 +420,7 @@ describe("enhance-history job genre enrichment", () => {
     ]);
     const processing = service.startProcessing(jobId);
 
-    // Total work units: 2 artist lookups + 2 feat resolutions.
+    // Total work units: 2 artist lookups + 4 track resolutions.
     await vi.waitFor(() => expect(pending).toHaveLength(4));
     expect(service.getJob(jobId)?.progress).toBe(0);
 
@@ -402,20 +431,32 @@ describe("enhance-history job genre enrichment", () => {
 
     answer('artist:"Artist One"', artistsPayload(artistItem("Artist One")));
     await vi.waitFor(() =>
-      expect(service.getJob(jobId)?.progress).toBe(Math.floor((1 / 4) * 100)),
+      expect(service.getJob(jobId)?.progress).toBe(Math.floor((1 / 6) * 100)),
     );
     answer(
       'track:"Duet (feat. Guest)" artist:"Artist One"',
       tracksPayload(trackItem("Duet (feat. Guest)", ["Artist One", "Guest"])),
     );
     await vi.waitFor(() =>
-      expect(service.getJob(jobId)?.progress).toBe(Math.floor((2 / 4) * 100)),
+      expect(service.getJob(jobId)?.progress).toBe(Math.floor((2 / 6) * 100)),
     );
     answer('artist:"Artist Two"', artistsPayload(artistItem("Artist Two")));
     answer(
       'track:"Collab ft. Partner" artist:"Artist Two"',
       tracksPayload(trackItem("Collab ft. Partner", ["Artist Two", "Partner"])),
     );
+
+    // Flush the remaining plain-track resolutions as workers pick them up.
+    let finished = false;
+    void processing.then(() => {
+      finished = true;
+    });
+    while (!finished) {
+      for (const entry of pending.splice(0)) {
+        entry.resolve(tracksPayload());
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
 
     await processing;
     const job = service.getJob(jobId);
@@ -445,13 +486,16 @@ describe("enhance-history job genre enrichment", () => {
     expect(job?.error).toBeUndefined();
     expect(job?.result?.every((row) => row.genres.length === 0)).toBe(true);
     expect(job?.result?.every((row) => !("artists" in row))).toBe(true);
-    // A single warning after 10 consecutive errors, then the remaining work
-    // is skipped: with 4 workers, at most the 10 failures plus the 3 other
+    // The first three failures are sampled individually, then a single
+    // warning after 10 consecutive errors, and the remaining work is
+    // skipped: with 4 workers, at most the 10 failures plus the 3 other
     // in-flight units can have started.
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn).toHaveBeenCalledWith(
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn).toHaveBeenLastCalledWith(
       expect.stringContaining("10 consecutive"),
     );
+    // The job completed but is flagged partial so the year is not stamped.
+    expect(job?.enrichmentPartial).toBe(true);
     expect(searchCalls().length).toBeLessThan(14);
   });
 
@@ -593,20 +637,161 @@ describe("enhance-history job genre enrichment", () => {
     }
   });
 
-  it("caps Spotify enrichment work for a single job", async () => {
-    fetchMock.mockImplementation(async (url: string) =>
-      isToken(url) ? token() : artistsPayload(),
-    );
+  it("reserves track lookups when artists could exhaust the Spotify budget", async () => {
+    fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
+      if (isToken(url)) return token();
+      const q = init?.query?.q ?? "";
+      if (q.startsWith("track:") && q.includes("Most Played")) {
+        return tracksPayload(
+          trackItem(
+            "Most Played",
+            ["Last Artist"],
+            albumPayload("Found Album"),
+          ),
+        );
+      }
+      return q.startsWith("track:") ? tracksPayload() : artistsPayload();
+    });
     const service = await importJobService();
     const tracks = Array.from(
       { length: service.MAX_SPOTIFY_ENRICHMENT_ITEMS + 10 },
       (_, index) => track(`Artist ${index + 1}`, "Plain"),
     );
+    tracks.push({ ...track("Last Artist", "Most Played"), msPlayed: 10_000 });
 
     const jobId = service.createJob(tracks, "203.0.113.10");
     await service.startProcessing(jobId);
 
-    expect(service.getJob(jobId)?.status).toBe("completed");
-    expect(artistSearches()).toHaveLength(service.MAX_SPOTIFY_ENRICHMENT_ITEMS);
+    const job = service.getJob(jobId);
+    expect(job?.status).toBe("completed");
+    expect(artistSearches()).toHaveLength(5_000);
+    expect(trackSearches()).toHaveLength(10_000);
+    expect(searchCalls()).toHaveLength(service.MAX_SPOTIFY_ENRICHMENT_ITEMS);
+    expect(job?.result?.at(-1)).toMatchObject({
+      albumName: "Found Album",
+      spotifyAlbumId: "c".repeat(22),
+    });
+  });
+
+  it("fits 2,882 artists and 10,656 tracks in a single job", async () => {
+    fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
+      if (isToken(url)) return token();
+      return init?.query?.q?.startsWith("track:")
+        ? tracksPayload()
+        : artistsPayload();
+    });
+
+    const job = await runJob(
+      Array.from({ length: 10_656 }, (_, index) =>
+        track(`Artist ${index % 2_882}`, `Song ${index}`),
+      ),
+    );
+
+    expect(job?.status).toBe("completed");
+    expect(artistSearches()).toHaveLength(2_882);
+    expect(trackSearches()).toHaveLength(10_656);
+  });
+
+  it("prioritizes total listening time regardless of featuring tags", async () => {
+    fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
+      if (isToken(url)) return token();
+      return init?.query?.q?.startsWith("track:")
+        ? tracksPayload()
+        : artistsPayload();
+    });
+    await runJob([
+      { ...track("Artist", "Duet (feat. Guest)"), msPlayed: 100 },
+      { ...track("Artist", "Under Pressure"), msPlayed: 200 },
+      { ...track("Artist", "Plain"), msPlayed: 150 },
+      { ...track("Artist", "Plain"), msPlayed: 150 },
+    ]);
+
+    expect(trackSearches().map(([, init]) => init?.query?.q)).toEqual([
+      'track:"Plain" artist:"Artist"',
+      'track:"Under Pressure" artist:"Artist"',
+      'track:"Duet (feat. Guest)" artist:"Artist"',
+    ]);
+  });
+
+  it("keeps Spotify credits without a featuring tag or an input track ID", async () => {
+    const title =
+      "To Ashes and Blood - from the series Arcane League of Legends";
+    fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
+      if (isToken(url)) return token();
+      const q = init?.query?.q ?? "";
+      if (q.startsWith("track:") && q.includes(title)) {
+        return tracksPayload(
+          trackItem(title, ["Arcane", "Woodkid"], albumPayload("The Album")),
+        );
+      }
+      return q.startsWith("track:") ? tracksPayload() : artistsPayload();
+    });
+
+    const job = await runJob([
+      track("Arcane", title),
+      track("Arcane", title),
+      track("Arcane", title),
+    ]);
+
+    expect(job?.status).toBe("completed");
+    const rows = job?.result ?? [];
+    for (const row of rows) {
+      expect(row.albumName).toBe("The Album");
+      expect(row.spotifyAlbumId).toBe("c".repeat(22));
+      expect(row.spotifyTrackId).toBe("t".repeat(22));
+      expect(row.artists).toEqual(["Arcane", "Woodkid"]);
+    }
+    // One resolution per unique pair, not per play.
+    expect(trackSearches()).toHaveLength(1);
+  });
+
+  it("keeps a mismatching export album name without the resolved album id", async () => {
+    fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
+      if (isToken(url)) return token();
+      if (init?.query?.q?.startsWith("track:")) {
+        return tracksPayload(
+          trackItem("Song", ["Artist"], albumPayload("Different Album")),
+        );
+      }
+      return artistsPayload();
+    });
+
+    const job = await runJob([
+      { ...track("Artist", "Song"), albumName: "Export Album" },
+    ]);
+
+    expect(job?.status).toBe("completed");
+    const row = job?.result?.[0];
+    // The export's own album title is authoritative: the Spotify album id of
+    // a different album must not be attached to it.
+    expect(row?.albumName).toBe("Export Album");
+    expect(row).not.toHaveProperty("spotifyAlbumId");
+  });
+
+  it("resolves export-provided Spotify track ids directly, without searching", async () => {
+    const extended = {
+      ...track("Artist", "Song"),
+      albumName: "The Album",
+      spotifyTrackId: "t".repeat(22),
+    };
+    fetchMock.mockImplementation(async (url: string) => {
+      if (isToken(url)) return token();
+      if (url.includes("/tracks/")) {
+        return trackItem("Song", ["Artist"], albumPayload("The Album"));
+      }
+      return artistsPayload();
+    });
+
+    const job = await runJob([extended]);
+
+    expect(job?.status).toBe("completed");
+    const row = job?.result?.[0];
+    expect(row?.albumName).toBe("The Album");
+    expect(row?.spotifyAlbumId).toBe("c".repeat(22));
+    expect(row?.spotifyTrackId).toBe("t".repeat(22));
+    // An authoritative export id also ships the credited artist list.
+    expect(row?.artists).toEqual(["Artist"]);
+    // Direct id lookups never go through the search endpoint.
+    expect(trackSearches()).toHaveLength(0);
   });
 });

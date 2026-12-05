@@ -137,8 +137,6 @@
 </template>
 
 <script lang="ts" setup>
-import type { TopTrack } from "~/types/wrapped";
-
 // The pending creation survives the OAuth round trip: the custom name the
 // user typed is stored alongside the flag so the resume uses their words.
 const PENDING_KEY = "spotify-playlist-pending";

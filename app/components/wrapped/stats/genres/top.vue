@@ -76,8 +76,6 @@
 </template>
 
 <script lang="ts" setup>
-import type { TopGenre } from "~/types/wrapped";
-
 defineProps<{ top: TopGenre[] }>();
 
 const { genreLink } = useWrappedEntityLinks();

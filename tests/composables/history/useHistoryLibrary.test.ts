@@ -8,6 +8,7 @@ vi.mock("~/utils/indexedDbStorage", () => ({
   indexedDbStorage: {
     getItem: vi.fn(),
     setItem: vi.fn(),
+    setItems: vi.fn(),
     removeItem: vi.fn(),
   },
 }));
@@ -38,6 +39,7 @@ describe("useHistoryLibrary", () => {
     vi.clearAllMocks();
     vi.mocked(indexedDbStorage.getItem).mockResolvedValue(null);
     vi.mocked(indexedDbStorage.setItem).mockResolvedValue(undefined);
+    vi.mocked(indexedDbStorage.setItems).mockResolvedValue(undefined);
   });
 
   it("selectYear recomputes stats for the selected year and clears import mode", async () => {

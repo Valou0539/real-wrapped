@@ -1,5 +1,5 @@
 export const usePlaylistName = (
-  kind: "tracks" | "artists" | "entity",
+  kind: "tracks" | "artists" | "albums" | "entity",
   month: Ref<number | "all">,
   entityName?: Ref<string | undefined>,
 ) => {
@@ -13,7 +13,9 @@ export const usePlaylistName = (
         ? "music-history.stats.playlist.name"
         : kind === "artists"
           ? "music-history.stats.playlist.name-artists"
-          : "music-history.stats.playlist.name-entity";
+          : kind === "albums"
+            ? "music-history.stats.playlist.name-albums"
+            : "music-history.stats.playlist.name-entity";
     const params: Record<string, string | number> = { year };
     if (kind === "entity") params.name = entityName?.value ?? "";
     if (month.value !== "all") {

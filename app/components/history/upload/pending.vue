@@ -1,7 +1,14 @@
 <template>
   <div class="font-wrapped flex w-full flex-col gap-12">
     <h1 v-if="year" class="slide-display m-0 text-[clamp(3.5rem,10vw,6.5rem)]">
-      {{ $t("music-history.upload.job-year", { year }) }}
+      {{
+        $t(
+          automatic
+            ? "music-history.upload.job-reprocess-year"
+            : "music-history.upload.job-year",
+          { year },
+        )
+      }}
     </h1>
 
     <div class="grid gap-5">
@@ -123,7 +130,13 @@
         <span
           class="bg-wrapped-orange text-wrapped-ink w-fit rounded-full px-3.5 py-1.5 text-[13px] font-bold uppercase tracking-widest"
         >
-          {{ $t("music-history.upload.processing-chip") }}
+          {{
+            $t(
+              automatic
+                ? "music-history.upload.reprocessing-chip"
+                : "music-history.upload.processing-chip",
+            )
+          }}
         </span>
         <svg
           width="72"
@@ -145,7 +158,14 @@
           <circle cx="36" cy="36" r="3" fill="var(--color-wrapped-bg)" />
         </svg>
         <p class="m-0 text-[22px] font-medium leading-snug">
-          {{ $t("music-history.upload.processing") }}
+          {{
+            $t(
+              automatic
+                ? "music-history.upload.reprocessing"
+                : "music-history.upload.processing",
+              { year },
+            )
+          }}
         </p>
         <button
           type="button"
@@ -185,13 +205,21 @@
 </template>
 
 <script setup lang="ts">
-const props = defineProps<{ jobId: string }>();
+const props = defineProps<{
+  jobId: string;
+  tracker?: ReturnType<typeof useEnhanceHistoryProgress>;
+}>();
 
 const musicHistoryStore = useMusicHistoryStore();
 const year = computed(() => musicHistoryStore.jobs[props.jobId]);
+const automatic = computed(
+  () => musicHistoryStore.jobRevisions[props.jobId]?.automatic === true,
+);
 
+// When a parent component owns the tracker (global background polling), it
+// is reused as-is: this presentation never starts a second poller.
 const { progress, queuePosition, error, startTracking, cancelJob } =
-  useEnhanceHistoryProgress(props.jobId);
+  props.tracker ?? useEnhanceHistoryProgress(props.jobId);
 const cancelling = ref(false);
 
 const handleCancel = async () => {
@@ -201,6 +229,6 @@ const handleCancel = async () => {
 };
 
 onMounted(() => {
-  startTracking();
+  if (!props.tracker) startTracking();
 });
 </script>

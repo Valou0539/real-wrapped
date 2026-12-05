@@ -73,6 +73,24 @@
         "description": "Vos 5 artistes les plus écoutés."
       }
     },
+    "topAlbum": {
+      "title": "L'album de votre année",
+      "subtitle": "Celui que vous avez retourné dans tous les sens.",
+      "unavailable": "Vos albums apparaîtront ici après un nouvel import de votre historique.",
+      "seo": {
+        "title": "Votre album préféré",
+        "description": "L'album que vous avez le plus écouté cette année."
+      }
+    },
+    "topAlbumsList": {
+      "title": "Votre Top 5",
+      "titleAccent": "Albums",
+      "unavailable": "Vos albums apparaîtront ici après un nouvel import de votre historique.",
+      "seo": {
+        "title": "Votre Top 5 Albums",
+        "description": "Vos 5 albums les plus écoutés."
+      }
+    },
     "topHour": {
       "title": "Votre heure de pointe",
       "subtitle": "C'est là que votre musique prend le plus de place : plutôt {daypart}.",
