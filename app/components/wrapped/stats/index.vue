@@ -31,6 +31,12 @@
       :play-time="playTime"
       :play-count="playCount"
     />
+    <WrappedStatsAlbums
+      v-else-if="category === 'albums'"
+      :month="month"
+      :play-time="playTime"
+      :play-count="playCount"
+    />
     <WrappedStatsGenres
       v-else
       :month="month"
@@ -54,6 +60,7 @@ const {
 const tabs = [
   { value: "tracks", label: "music-history.stats.tracks" },
   { value: "artists", label: "music-history.stats.artists" },
+  { value: "albums", label: "music-history.stats.albums" },
   { value: "genres", label: "music-history.stats.genres" },
 ] as const;
 

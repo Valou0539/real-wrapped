@@ -8,9 +8,10 @@
       "toggle_lang_menu": "Toggle language menu",
       "logout": "Déconnexion",
       "nav": {
-        "tracks": "Top titres",
-        "artists": "Top artistes",
-        "genres": "Top genres"
+        "tracks": "Titres",
+        "artists": "Artistes",
+        "albums": "Albums",
+        "genres": "Genres"
       },
       "toggle_theme": "Basculer le thème clair ou sombre"
     },

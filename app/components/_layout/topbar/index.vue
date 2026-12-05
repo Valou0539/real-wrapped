@@ -101,6 +101,11 @@ const navigation = computed<
     condition: () => !!isWrapped.value,
   },
   {
+    name: $t("layout.topbar.nav.albums"),
+    to: "/?category=albums",
+    condition: () => !!isWrapped.value,
+  },
+  {
     name: $t("layout.topbar.nav.genres"),
     to: "/?category=genres",
     condition: () => !!isWrapped.value,
@@ -121,12 +126,15 @@ const isActive = (to: string) => {
 const localePath = useLocalePath();
 
 const { isWrapped } = storeToRefs(useWrappedStore());
-const { availableYears, jobs, selectedYear } = storeToRefs(
+const { availableYears, jobs, jobRevisions, selectedYear } = storeToRefs(
   useMusicHistoryStore(),
 );
 const canBrowse = computed(
   () =>
     isWrapped.value &&
-    !Object.values(jobs.value).some((year) => year === selectedYear.value),
+    !Object.entries(jobs.value).some(
+      ([id, year]) =>
+        year === selectedYear.value && !jobRevisions.value[id]?.automatic,
+    ),
 );
 </script>

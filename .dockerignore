@@ -4,6 +4,7 @@ node_modules
 # Builds
 .nuxt
 .output
+.data
 
 # VCS
 .git

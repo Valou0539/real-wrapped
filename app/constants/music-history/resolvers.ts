@@ -1,5 +1,6 @@
 import { zodResolver } from "@primevue/forms/resolvers/zod";
 import z from "zod";
+import { parseMusicHistoryContent } from "~/utils/history";
 
 /**
  * Zod resolver for history upload validation
@@ -57,7 +58,7 @@ export const uploadHistoryResolver = zodResolver(
               const text = await file.text();
               const parsed = JSON.parse(text);
 
-              if (!validateMusicHistoryContent(parsed)) {
+              if (!parseMusicHistoryContent(parsed)) {
                 return false;
               }
             } catch {
@@ -73,23 +74,3 @@ export const uploadHistoryResolver = zodResolver(
       ),
   }),
 );
-
-const isMusicHistoryTrack = (obj: unknown): boolean => {
-  if (!obj || typeof obj !== "object") return false;
-
-  const track = obj as Record<string, unknown>;
-
-  return (
-    typeof track.endTime === "string" &&
-    typeof track.artistName === "string" &&
-    typeof track.trackName === "string" &&
-    typeof track.msPlayed === "number"
-  );
-};
-
-const validateMusicHistoryContent = (content: unknown): boolean => {
-  if (!Array.isArray(content)) return false;
-  if (content.length === 0) return false;
-
-  return content.every((item) => isMusicHistoryTrack(item));
-};

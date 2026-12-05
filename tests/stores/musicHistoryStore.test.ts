@@ -8,11 +8,13 @@ vi.mock("~/utils/indexedDbStorage", () => ({
   indexedDbStorage: {
     getItem: vi.fn(),
     setItem: vi.fn(),
+    setItems: vi.fn(),
     removeItem: vi.fn(),
   },
 }));
 
 const ARCHIVE_KEY = "music-history-years";
+const VERSIONS_KEY = "music-history-enrichment-versions";
 const LEGACY_KEY = "music-history";
 
 const createTrack = (endTime: string, trackName = "Track") => ({
@@ -39,6 +41,7 @@ describe("musicHistoryStore", () => {
       async (key: string) => (storage.get(key) ?? null) as never,
     );
     vi.mocked(indexedDbStorage.setItem).mockResolvedValue(undefined);
+    vi.mocked(indexedDbStorage.setItems).mockResolvedValue(undefined);
     vi.mocked(indexedDbStorage.removeItem).mockResolvedValue(undefined);
   });
 
@@ -139,6 +142,7 @@ describe("musicHistoryStore", () => {
     await expect(store.saveYearHistory(999, [track2024])).rejects.toThrow();
     await expect(store.saveYearHistory(2025, [track2024])).rejects.toThrow();
     expect(indexedDbStorage.setItem).not.toHaveBeenCalled();
+    expect(indexedDbStorage.setItems).not.toHaveBeenCalled();
   });
 
   it("saveYearHistory keeps the active data when storage rejects", async () => {
@@ -288,6 +292,170 @@ describe("musicHistoryStore", () => {
     await expect(store.saveYearHistory(2025, [track2025])).rejects.toThrow(
       "read failed",
     );
-    expect(indexedDbStorage.setItem).not.toHaveBeenCalled();
+    expect(indexedDbStorage.setItems).not.toHaveBeenCalled();
+  });
+
+  it("saveYearHistory stamps the enrichment version atomically with the archive", async () => {
+    storage.set(ARCHIVE_KEY, { 2024: [track2024] });
+    storage.set(VERSIONS_KEY, { 2024: "2.0.0" });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+    await store.saveYearHistory(2025, [track2025], {
+      enrichmentVersion: "2.1.0",
+    });
+
+    // Archive and version land in a single atomic write.
+    expect(indexedDbStorage.setItems).toHaveBeenCalledTimes(1);
+    expect(indexedDbStorage.setItems).toHaveBeenCalledWith({
+      [ARCHIVE_KEY]: {
+        2024: [track2024],
+        2025: [track2025],
+      },
+      [VERSIONS_KEY]: { 2024: "2.0.0", 2025: "2.1.0" },
+    });
+    expect(store.enrichmentVersions).toEqual({
+      2024: "2.0.0",
+      2025: "2.1.0",
+    });
+  });
+
+  it("saveYearHistory without a version preserves the existing stamps", async () => {
+    storage.set(ARCHIVE_KEY, { 2024: [track2024] });
+    storage.set(VERSIONS_KEY, { 2024: "2.0.0" });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+    await store.saveYearHistory(2024, [track2024]);
+
+    expect(indexedDbStorage.setItem).toHaveBeenCalledWith(ARCHIVE_KEY, {
+      2024: [track2024],
+    });
+    expect(indexedDbStorage.setItems).not.toHaveBeenCalled();
+    expect(store.enrichmentVersions).toEqual({ 2024: "2.0.0" });
+  });
+
+  it("saveYearHistory with activate false never hijacks the year selection", async () => {
+    storage.set(ARCHIVE_KEY, { 2024: [track2024], 2025: [track2025] });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+    expect(store.selectedYear).toBe(2025);
+
+    await store.saveYearHistory(2024, [track2024], {
+      enrichmentVersion: "2.1.0",
+      activate: false,
+    });
+
+    // The background save must not switch the year the user is looking at.
+    expect(store.selectedYear).toBe(2025);
+    expect(store.history).toEqual([track2025]);
+  });
+
+  it("saveYearHistory with activate false still refreshes the selected year", async () => {
+    storage.set(ARCHIVE_KEY, { 2025: [track2025] });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+
+    const enriched = { ...track2025, genres: ["rock"] };
+    await store.saveYearHistory(2025, [enriched], {
+      enrichmentVersion: "2.1.0",
+      activate: false,
+    });
+
+    expect(store.selectedYear).toBe(2025);
+    expect(store.history).toEqual([enriched]);
+  });
+
+  it("saveYearHistory keeps the old data and versions when storage rejects", async () => {
+    storage.set(ARCHIVE_KEY, { 2024: [track2024] });
+    storage.set(VERSIONS_KEY, { 2024: "2.0.0" });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+    vi.mocked(indexedDbStorage.setItems).mockRejectedValueOnce(
+      new Error("quota exceeded"),
+    );
+
+    await expect(
+      store.saveYearHistory(2025, [track2025], {
+        enrichmentVersion: "2.1.0",
+      }),
+    ).rejects.toThrow("quota exceeded");
+    expect(store.enrichmentVersions).toEqual({ 2024: "2.0.0" });
+    expect(store.availableYears).toEqual([2024]);
+    expect(store.history).toEqual([track2024]);
+  });
+
+  it("concurrent saves never drop the other year's data", async () => {
+    storage.set(ARCHIVE_KEY, { 2023: [createTrack("2023-05-01 10:00:00")] });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+
+    // A manual save and a background save racing each other must both land:
+    // writes are serialized, each reading the archive the other committed.
+    await Promise.all([
+      store.saveYearHistory(2024, [track2024]),
+      store.saveYearHistory(2025, [track2025], {
+        enrichmentVersion: "2.1.0",
+        activate: false,
+      }),
+    ]);
+
+    expect(store.histories[2023]).toBeDefined();
+    expect(store.histories[2024]).toEqual([track2024]);
+    expect(store.histories[2025]).toEqual([track2025]);
+    expect(store.enrichmentVersions).toEqual({ 2025: "2.1.0" });
+    expect(store.selectedYear).toBe(2024);
+  });
+
+  it("loadHistory sanitizes malformed enrichment versions", async () => {
+    storage.set(ARCHIVE_KEY, { 2024: [track2024] });
+    storage.set(VERSIONS_KEY, { 2024: "2.0.0", 999: "x", 2025: 42 });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+
+    expect(store.enrichmentVersions).toEqual({ 2024: "2.0.0" });
+  });
+
+  it("deleteHistory removes the deleted year's version and clears job revisions", async () => {
+    storage.set(ARCHIVE_KEY, { 2024: [track2024], 2025: [track2025] });
+    storage.set(VERSIONS_KEY, { 2024: "2.0.0", 2025: "2.1.0" });
+
+    const store = useMusicHistoryStore();
+    await store.loadHistory();
+    store.jobs = { "123": 2024 };
+    store.jobRevisions = {
+      "123": { version: "2.1.0", automatic: true },
+    };
+
+    await store.deleteHistory();
+
+    expect(indexedDbStorage.setItems).toHaveBeenCalledWith({
+      [ARCHIVE_KEY]: { 2024: [track2024] },
+      [VERSIONS_KEY]: { 2024: "2.0.0" },
+    });
+    expect(store.enrichmentVersions).toEqual({ 2024: "2.0.0" });
+    expect(store.jobs).toEqual({});
+    expect(store.jobRevisions).toEqual({});
+  });
+
+  it("forgetJob removes the job and its revision", () => {
+    const store = useMusicHistoryStore();
+    store.jobs = { "job-1": 2025, "job-2": 2024 };
+    store.jobRevisions = {
+      "job-1": { version: "2.1.0", automatic: false },
+      "job-2": { version: "2.1.0", automatic: true },
+    };
+
+    store.forgetJob("job-1");
+
+    expect(store.jobs).toEqual({ "job-2": 2024 });
+    expect(store.jobRevisions).toEqual({
+      "job-2": { version: "2.1.0", automatic: true },
+    });
   });
 });

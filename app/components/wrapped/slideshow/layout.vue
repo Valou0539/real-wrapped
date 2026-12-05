@@ -104,7 +104,6 @@
 <script lang="ts" setup>
 import { NuxtLinkLocale } from "#components";
 import { PauseIcon, PlayIcon, XMarkIcon } from "@heroicons/vue/24/outline";
-import type { Slide } from "~/types/wrapped";
 
 const props = defineProps<{
   items: Slide[];
@@ -118,7 +117,7 @@ const {
   togglePause,
   goToNextSlide,
   goToPrevSlide,
-} = useSlideshow(props.items);
+} = useSlideshow(toRef(props, "items"));
 
 const activeSlide = computed(
   () => props.items[currentIndex.value] ?? props.items[0],

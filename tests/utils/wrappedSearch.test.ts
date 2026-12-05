@@ -93,6 +93,88 @@ describe("wrapped search", () => {
     ]);
   });
 
+  it("aggregates spelling variants on the track detail page", () => {
+    const rows = [
+      track(
+        "Arcane",
+        "To Ashes and Blood - from the series Arcane League of Legends",
+        58000,
+      ),
+      track(
+        "Arcane",
+        "To Ashes and Blood (from the series Arcane League of Legends)",
+        31000,
+      ),
+    ];
+    const index = buildWrappedSearchIndex(rows);
+    const selection = {
+      type: "track" as const,
+      key: JSON.stringify([
+        "Arcane",
+        "To Ashes and Blood - from the series Arcane League of Legends",
+      ]),
+    };
+
+    expect(index.tracks).toHaveLength(1);
+
+    const tracks = getWrappedEntryTracks(index, selection);
+
+    expect(tracks).toHaveLength(1);
+    expect(tracks[0]).toMatchObject({
+      msPlayed: 89000,
+      playCount: 2,
+      overallRank: 1,
+    });
+  });
+
+  it("preserves credits from every play when computing an album's top tracks", () => {
+    const title =
+      "To Ashes and Blood - from the series Arcane League of Legends";
+    const album = {
+      albumName: "Arcane Soundtrack",
+      spotifyAlbumId: "a".repeat(22),
+    };
+    const index = buildWrappedSearchIndex([
+      { ...track("Arcane", title, 30000), ...album },
+      {
+        ...track("Arcane", title, 31000),
+        ...album,
+        artists: ["Arcane", "Woodkid"],
+      },
+      {
+        ...track(
+          "Arcane",
+          "To Ashes and Blood (from the series Arcane League of Legends)",
+          23000,
+        ),
+        ...album,
+        artists: ["Arcane", "League of Legends"],
+      },
+      track("Woodkid", "Solo", 52000),
+      track("Other", title, 1000),
+    ]);
+
+    const expected = {
+      msPlayed: 84000,
+      playCount: 3,
+      overallRank: 1,
+      artists: ["Arcane", "Woodkid", "League of Legends"],
+    };
+    const albumRows = getWrappedEntryTracks(index, {
+      type: "album",
+      key: index.albums[0]!.key,
+    });
+    expect(albumRows).toHaveLength(1);
+    expect(albumRows[0]).toMatchObject(expected);
+    // Artist calculations remain based on their original credited plays.
+    expect(
+      findWrappedSearchEntry(index, { type: "artist", key: "Woodkid" }),
+    ).toMatchObject({ msPlayed: 83000, playCount: 2 });
+    expect(
+      getWrappedEntryTracks(index, { type: "artist", key: "Other" })[0],
+    ).toMatchObject({ msPlayed: 1000, playCount: 1 });
+  });
+
   it("lists an artist's tracks with subgroup and overall positions", () => {
     const index = buildWrappedSearchIndex(history);
     const tracks = getWrappedEntryTracks(index, {
@@ -107,6 +189,103 @@ describe("wrapped search", () => {
       ["Même titre", 2, 3],
       ["Autre chanson", 3, 4],
     ]);
+  });
+
+  it("ranks and details artists credited only through feat resolutions", () => {
+    const featHistory = [
+      {
+        ...track("Air", "All I Need (feat. Beth Hirsch)", 60000),
+        artists: ["Air", "Beth Hirsch"],
+      },
+      track("Air", "Cherry Blossom Girl", 40000),
+    ];
+    const index = buildWrappedSearchIndex(featHistory);
+
+    // Beth Hirsch appears in the artist rankings although no row names her
+    // as the export (primary) artist.
+    expect(
+      index.artists.map((item) => [item.artistName, item.msPlayed]),
+    ).toEqual([
+      ["Air", 100000],
+      ["Beth Hirsch", 60000],
+    ]);
+    // She is searchable and resolvable as an artist entry.
+    expect(
+      findWrappedSearchEntry(index, {
+        type: "artist",
+        key: "Beth Hirsch",
+      }),
+    ).toMatchObject({ name: "Beth Hirsch", msPlayed: 60000, playCount: 1 });
+
+    // Her detail page lists the feat tracks she is credited on — and only
+    // those, not the primary artist's solo plays.
+    const tracks = getWrappedEntryTracks(index, {
+      type: "artist",
+      key: "Beth Hirsch",
+    });
+    expect(tracks.map((item) => [item.trackName, item.msPlayed])).toEqual([
+      ["All I Need (feat. Beth Hirsch)", 60000],
+    ]);
+
+    // The primary artist's detail page is unchanged and covers both plays.
+    expect(
+      getWrappedEntryTracks(index, { type: "artist", key: "Air" }).map(
+        (item) => item.trackName,
+      ),
+    ).toEqual(["All I Need (feat. Beth Hirsch)", "Cherry Blossom Girl"]);
+  });
+
+  it("carries credited artists on track entries only when present", () => {
+    const index = buildWrappedSearchIndex([
+      {
+        ...track("Air", "All I Need (feat. Beth Hirsch)", 60000),
+        artists: ["Air", "Beth Hirsch"],
+      },
+      track("Air", "Cherry Blossom Girl", 40000),
+    ]);
+
+    // The display list rides along the entry, but the subtitle stays the
+    // primary artist for routing and cover lookups.
+    expect(
+      findWrappedSearchEntry(index, {
+        type: "track",
+        key: JSON.stringify(["Air", "All I Need (feat. Beth Hirsch)"]),
+      }),
+    ).toMatchObject({
+      subtitle: "Air",
+      artists: ["Air", "Beth Hirsch"],
+    });
+
+    const solo = findWrappedSearchEntry(index, {
+      type: "track",
+      key: JSON.stringify(["Air", "Cherry Blossom Girl"]),
+    });
+    expect(solo).toMatchObject({ subtitle: "Air" });
+    expect(solo).not.toHaveProperty("artists");
+  });
+
+  it("resolves feat tracks by their primary artist slug, not the joined list", () => {
+    const index = buildWrappedSearchIndex([
+      {
+        ...track("Air", "All I Need (feat. Beth Hirsch)", 60000),
+        artists: ["Air", "Beth Hirsch"],
+      },
+    ]);
+    const slug = "all-i-need-feat-beth-hirsch";
+
+    // Track URLs are generated from the primary artist, so the entry must be
+    // found by that slug — regression guard against routing on the joined
+    // display list instead.
+    expect(findWrappedEntryBySlug(index, "track", slug, "air")).toMatchObject({
+      subtitle: "Air",
+      artists: ["Air", "Beth Hirsch"],
+    });
+    expect(
+      findWrappedEntryBySlug(index, "track", slug, "air-beth-hirsch"),
+    ).toBeUndefined();
+    expect(
+      findWrappedEntryBySlug(index, "track", slug, "beth-hirsch"),
+    ).toBeUndefined();
   });
 
   it("counts only plays tagged with the selected genre", () => {
@@ -190,6 +369,84 @@ describe("wrapped search", () => {
     expect(
       findWrappedEntryBySlug(index, "track", "meme-titre", "wrong-artist"),
     ).toBeUndefined();
+  });
+
+  it("returns one names-only soundtrack album for twelve track performers", () => {
+    const albumName =
+      "Arcane League of Legends (Soundtrack from the Animated Series)";
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      ...track(`Performer ${i}`, `Song ${i}`, 1000),
+      albumName,
+    }));
+    const index = buildWrappedSearchIndex(rows);
+    const results = searchWrappedIndex(index, albumName).filter(
+      (entry) => entry.type === "album",
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      name: albumName,
+      msPlayed: 12000,
+      playCount: 12,
+      artists: rows.map((row) => row.artistName),
+    });
+    expect(searchWrappedIndex(index, "Performer 11")).toContainEqual(
+      results[0],
+    );
+    expect(
+      getWrappedEntryTracks(index, {
+        type: "album",
+        key: results[0]!.key,
+      }),
+    ).toHaveLength(12);
+  });
+
+  it("matches albums by title or artist and yields only that album's tracks", () => {
+    const albumId = "a".repeat(22);
+    const albumHistory = [
+      {
+        ...track("Élodie", "Intro", 50000),
+        albumName: "First Album",
+        spotifyAlbumId: albumId,
+      },
+      {
+        ...track("Élodie", "Outro", 30000),
+        albumName: "First Album",
+        spotifyAlbumId: albumId,
+      },
+      {
+        ...track("Élodie", "Single", 40000),
+        albumName: "Second Album",
+      },
+      track("Élodie", "No album song", 20000),
+    ];
+    const index = buildWrappedSearchIndex(albumHistory);
+
+    const byTitle = searchWrappedIndex(index, "first album");
+    expect(byTitle).toEqual([
+      expect.objectContaining({
+        type: "album",
+        name: "First Album",
+        subtitle: "Élodie",
+        rank: 1,
+        spotifyAlbumId: albumId,
+      }),
+    ]);
+    expect(
+      searchWrappedIndex(index, "elodie").some(
+        (entry) => entry.type === "album",
+      ),
+    ).toBe(true);
+
+    const key = byTitle[0]!.key;
+    const tracks = getWrappedEntryTracks(index, { type: "album", key });
+    expect(tracks.map((item) => item.trackName).sort()).toEqual([
+      "Intro",
+      "Outro",
+    ]);
+    // A missing album key yields nothing rather than every track.
+    expect(
+      getWrappedEntryTracks(index, { type: "album", key: "missing" }),
+    ).toEqual([]);
   });
 
   it("handles empty scopes and missing selections", () => {

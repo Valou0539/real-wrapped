@@ -2,8 +2,8 @@
   "music-history": {
     "upload": {
       "app": {
-        "title": "Your Real {spotify} Wrapped",
-        "description": "Spotify's Wrapped is great, but it's not always accurate. It misses some listening time and cuts off early in the year. By using your actual account history data, we generate 100% accurate statistics of your year in music."
+        "title": "Your year in music on {spotify}",
+        "description": "Import your history to explore your tracks, artists and listening time by year. This recap is independent of Spotify."
       },
       "title": "Drop your history files",
       "hint": "Accepted formats: JSON only — accepts Spotify StreamingHistory_music_*.json files",
@@ -13,7 +13,7 @@
         "spotify-privacy-link": "Spotify account privacy settings"
       },
       "button": "Upload",
-      "processing": "Retrieving genres and images... You can come back later.",
+      "processing": "Importing your history and retrieving genres... You can come back later.",
       "queue": "Your request is queued, {count} person ahead of you | Your request is queued, {count} people ahead of you",
       "cancel": "Cancel",
       "retry": "Retry",
@@ -38,14 +38,18 @@
         "fetch-job": "Could not reach the server. Your import is still in progress.",
         "save-job": "The imported history could not be saved on this device.",
         "load-history": "Your saved history could not be read. Please try again.",
-        "missing-job": "The import job could not be found."
+        "missing-job": "The import job could not be found.",
+        "reprocess": "Your history update could not complete. Your previous data is kept. Reload the page to retry."
       },
       "dropzone": "Drag & drop your files here",
       "dropzone-alt": "or select multiple files",
       "progress": "Progress",
       "queue-chip": "Queued",
       "processing-chip": "Processing",
-      "error-chip": "Error"
+      "error-chip": "Error",
+      "reprocessing": "We’re updating your {year} history with the latest available data.",
+      "reprocessing-chip": "Updating",
+      "job-reprocess-year": "Updating {year} history"
     },
     "reset": {
       "confirm": {
@@ -87,6 +91,7 @@
       "load-error": "Could not read your history. Please retry.",
       "tracks-count": "Tracks ({count})",
       "artists-count": "Artists ({count})",
+      "albums-count": "Albums ({count})",
       "genres-count": "Genres ({count})",
       "load-more": "Load {count} more",
       "back": "Back to results",
@@ -99,11 +104,30 @@
       "overallRank": "Overall #{rank}",
       "short": "Search"
     },
+    "spotify": {
+      "open-album": "Open album on Spotify",
+      "open-artist": "Open artist on Spotify",
+      "artist-genres": "Genres on Spotify"
+    },
     "stats": {
+      "genres-unavailable": "No genre information for this period.",
       "all": "All",
       "tracks": "Tracks",
       "artists": "Artists",
+      "albums": "Albums",
       "genres": "Genres",
+      "albums-legacy": "No album for this period. Reimport your history with Spotify's extended files to get your albums.",
+      "albumsTable": {
+        "title": "Top {count} albums",
+        "columns": {
+          "position": "#",
+          "album": "Album",
+          "artist": "Artist",
+          "playTime": "Listening time",
+          "plays": "Plays",
+          "firstPlay": "First play"
+        }
+      },
       "tracksTable": {
         "title": "Top {count} tracks",
         "columns": {
@@ -150,6 +174,13 @@
           "plays": "Plays"
         }
       },
+      "albumsGlobal": {
+        "cards": {
+          "totalPlayTime": "Total play time",
+          "totalAlbums": "Total albums",
+          "totalPlayCount": "Total play count"
+        }
+      },
       "genresGlobal": {
         "cards": {
           "totalPlayTime": "Total play time",
@@ -157,7 +188,30 @@
           "totalPlayCount": "Total play count"
         }
       },
-      "empty": "No data available"
+      "empty": "No data available",
+      "playlist": {
+        "create": "Create playlist",
+        "open": "Open the playlist on Spotify",
+        "error": "Playlist creation failed. Try again.",
+        "not-configured": "Spotify playlist export is not configured on the server.",
+        "unresolved": "{count} track could not be found on Spotify and was skipped. | {count} tracks could not be found on Spotify and were skipped.",
+        "name": "Top tracks {year}",
+        "name-month": "Top tracks {month} {year}",
+        "name-artists": "Top artists {year}",
+        "name-artists-month": "Top artists {month} {year}",
+        "name-albums": "Top albums {year}",
+        "name-albums-month": "Top albums {month} {year}",
+        "name-entity": "Top tracks {name} {year}",
+        "name-entity-month": "Top tracks {name} {month} {year}",
+        "dialog-title": "Create the Spotify playlist",
+        "name-label": "Playlist name",
+        "confirm": "Create",
+        "cancel": "Cancel",
+        "login-failed": "The Spotify login failed or expired. Try again.",
+        "loading": "Creating the playlist…",
+        "success": "Playlist created!",
+        "close": "Close"
+      }
     }
   }
 }

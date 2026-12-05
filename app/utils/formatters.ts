@@ -9,6 +9,15 @@ export const formatDuration = (ms: number): string => {
   return `${minutes}m`;
 };
 
+export const formatTrackArtists = (
+  track: { artistName: string; artists?: string[] },
+  limit = Infinity,
+): string => {
+  const artists = track.artists?.length ? track.artists : [track.artistName];
+  const names = artists.slice(0, limit).join(", ");
+  return artists.length > limit ? `${names}, ...` : names;
+};
+
 export const formatDate = (
   dateString: string,
   locale: Intl.LocalesArgument = "en-US",

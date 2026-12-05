@@ -5,6 +5,7 @@ interface JobState {
   result: EnhancedMusicHistoryTrack[] | null;
   error?: string;
   queuePosition?: number;
+  enrichmentPartial?: boolean;
 }
 
 interface TrackingSession {
@@ -23,6 +24,9 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
   const queuePosition = ref<number | undefined>();
   const musicHistoryStore = useMusicHistoryStore();
   const error = ref<string | undefined>();
+  // Captured during setup so they stay usable inside async polling callbacks.
+  const { processHistory } = useMusicHistoryProcessor();
+  const localePath = useLocalePath();
 
   let tracking: TrackingSession | null = null;
   let pollingInterval: ReturnType<typeof setInterval> | null = null;
@@ -30,10 +34,15 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
   /**
    * Récupère l'état du job
    */
-  const fetchJobState = async (id: string): Promise<JobState | null> => {
+  const fetchJobState = async (
+    id: string,
+  ): Promise<JobState | null | "missing"> => {
     try {
       return await $fetch<JobState>(`/api/enhance-history?jobId=${id}`);
     } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response
+        ?.status;
+      if (status === 404) return "missing";
       console.error("Polling error:", err);
       return null;
     }
@@ -54,6 +63,10 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
     invalidateTracking();
     error.value = undefined;
 
+    // The revision ties the completion to the enrichment version the job was
+    // submitted with, and whether it was queued automatically in background.
+    const revision = musicHistoryStore.jobRevisions[jobId];
+
     const session: TrackingSession = { jobId, jobYear, checking: false };
     tracking = session;
 
@@ -68,7 +81,18 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
         const state = await fetchJobState(jobId);
         if (!isCurrent()) return;
 
+        if (state === "missing") {
+          // The job no longer exists server-side (server restart or
+          // cancellation): retrying is pointless, forget it entirely.
+          error.value = "music-history.upload.errors.fetch-job";
+          stopTracking();
+          return;
+        }
+
         if (!state) {
+          // A background re-enrichment is best-effort and invisible: a
+          // transient network failure must not kill it, polling continues.
+          if (revision?.automatic) return;
           error.value = "music-history.upload.errors.fetch-job";
           stopPolling();
           return;
@@ -86,26 +110,54 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
         if (state.status === "completed" && state.result) {
           stopPolling();
 
-          await musicHistoryStore.saveYearHistory(jobYear, state.result);
+          // A partial enrichment (Spotify circuit breaker hit, typically on
+          // exhausted quota) is still saved — partial data beats none — but
+          // the year keeps its stale version stamp so the next boot retries.
+          // Successful resolutions sit in the server cache, so each retry
+          // converges instead of restarting from zero.
+          if (revision && !state.enrichmentPartial) {
+            await musicHistoryStore.saveYearHistory(jobYear, state.result, {
+              enrichmentVersion: revision.version,
+              activate: !revision.automatic,
+            });
+          } else {
+            await musicHistoryStore.saveYearHistory(jobYear, state.result, {
+              activate: revision ? !revision.automatic : undefined,
+            });
+          }
           if (!isCurrent()) return;
 
-          const { processHistory } = useMusicHistoryProcessor();
-          if (musicHistoryStore.history) {
+          // An automatic job refreshes the statistics only when its year is
+          // the one on screen; it never interrupts the user with a slideshow.
+          const recalculate = revision?.automatic
+            ? musicHistoryStore.selectedYear === jobYear
+            : true;
+          if (recalculate && musicHistoryStore.history) {
             processHistory(musicHistoryStore.history);
           }
 
-          musicHistoryStore.isImporting = false;
+          if (!revision?.automatic) {
+            musicHistoryStore.isImporting = false;
+          }
           stopTracking();
 
-          const localePath = useLocalePath();
-          navigateTo(localePath("/slideshow"));
+          if (!revision?.automatic) {
+            navigateTo(localePath("/slideshow"));
+          }
         }
       } catch (err) {
         if (!isCurrent()) return;
 
         console.error("Failed to complete history import:", err);
         error.value = "music-history.upload.errors.save-job";
-        stopPolling();
+        // The completed job is consumed server-side: when a background save
+        // cannot commit, keeping the pending entry would block the requeue on
+        // next boot. Forgetting it leaves the year stale, so it retries.
+        if (revision?.automatic) {
+          stopTracking();
+        } else {
+          stopPolling();
+        }
       } finally {
         session.checking = false;
       }
@@ -135,7 +187,7 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
    */
   const stopTracking = () => {
     invalidateTracking();
-    delete musicHistoryStore.jobs[jobId];
+    musicHistoryStore.forgetJob(jobId);
   };
 
   /**

@@ -1,8 +1,11 @@
 import { indexedDbStorage } from "@/utils/indexedDbStorage";
 
 type HistoryArchive = Record<string, EnhancedMusicHistoryTrack[]>;
+type EnrichmentVersions = Record<string, string>;
+type JobRevision = { version: string; automatic: boolean };
 
 const ARCHIVE_KEY = "music-history-years";
+const VERSIONS_KEY = "music-history-enrichment-versions";
 const LEGACY_KEY = "music-history";
 
 const sanitizeArchive = (value: unknown): HistoryArchive => {
@@ -18,6 +21,17 @@ const sanitizeArchive = (value: unknown): HistoryArchive => {
   );
 };
 
+const sanitizeVersions = (value: unknown): EnrichmentVersions => {
+  if (!value || typeof value !== "object") return {};
+
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([year, version]) =>
+        isHistoryYear(Number(year)) && typeof version === "string",
+    ),
+  );
+};
+
 export const useMusicHistoryStore = defineStore(
   "music-history",
   () => {
@@ -26,12 +40,29 @@ export const useMusicHistoryStore = defineStore(
       undefined,
     );
     const jobs = ref<Record<string, number>>({});
+    const jobRevisions = ref<Record<string, JobRevision>>({});
+    const enrichmentVersions = shallowRef<EnrichmentVersions>({});
     const selectedYear = ref<number | undefined>(undefined);
+    // Years already submitted for automatic re-enrichment in this session.
+    // Deliberately NOT persisted: a partial enrichment retries on the next
+    // boot, but never loops inside a running session (a retry immediately
+    // after a quota-exhausted failure would burn the same empty quota).
+    const enrichmentAttempts = ref<Record<number, true>>({});
     const isImporting = ref(false);
     const isLoading = ref(false);
     const importError = ref<string | undefined>(undefined);
 
     let loadPromise: Promise<void> | null = null;
+
+    // Archive writes are serialized through this tail: concurrent saves and
+    // deletes would otherwise read a stale archive snapshot and silently drop
+    // the other operation's year.
+    let archiveWrite: Promise<void> = Promise.resolve();
+    const enqueueArchiveWrite = (write: () => Promise<void>) => {
+      const next = archiveWrite.then(write);
+      archiveWrite = next.catch(() => {});
+      return next;
+    };
 
     const availableYears = computed(() =>
       [
@@ -68,6 +99,9 @@ export const useMusicHistoryStore = defineStore(
         isLoading.value = true;
         try {
           histories.value = await readArchive();
+          enrichmentVersions.value = sanitizeVersions(
+            await indexedDbStorage.getItem<EnrichmentVersions>(VERSIONS_KEY),
+          );
 
           const years = availableYears.value;
           activateYear(
@@ -91,6 +125,7 @@ export const useMusicHistoryStore = defineStore(
     const saveYearHistory = async (
       year: number,
       tracks: EnhancedMusicHistoryTrack[],
+      options?: { enrichmentVersion?: string; activate?: boolean },
     ) => {
       await loadHistory();
 
@@ -103,11 +138,39 @@ export const useMusicHistoryStore = defineStore(
         throw new Error(`No history tracks for year ${year}`);
       }
 
-      const nextArchive = { ...histories.value, [year]: yearTracks };
-      await indexedDbStorage.setItem(ARCHIVE_KEY, toRaw(nextArchive));
+      await enqueueArchiveWrite(async () => {
+        const nextArchive = { ...histories.value, [year]: yearTracks };
+        const entries: Record<string, unknown> = {
+          [ARCHIVE_KEY]: toRaw(nextArchive),
+        };
+        let nextVersions: EnrichmentVersions | undefined;
+        if (options?.enrichmentVersion) {
+          nextVersions = {
+            ...enrichmentVersions.value,
+            [year]: options.enrichmentVersion,
+          };
+          entries[VERSIONS_KEY] = nextVersions;
+        }
 
-      histories.value = nextArchive;
-      activateYear(year);
+        // Only versioned writes need the atomic multi-entry transaction;
+        // plain archive writes keep the historical single-entry shape.
+        if (nextVersions) {
+          await indexedDbStorage.setItems(entries);
+        } else {
+          await indexedDbStorage.setItem(ARCHIVE_KEY, entries[ARCHIVE_KEY]);
+        }
+
+        // In-memory state only catches up once the disk commit succeeded.
+        histories.value = nextArchive;
+        if (nextVersions) enrichmentVersions.value = nextVersions;
+      });
+
+      // A background (automatic) save must never hijack the year selection —
+      // unless the year is already the selected one, in which case the
+      // refreshed tracks have to be swapped in.
+      if (options?.activate !== false || selectedYear.value === year) {
+        activateYear(year);
+      }
     };
 
     const saveHistory = async () => {
@@ -142,21 +205,47 @@ export const useMusicHistoryStore = defineStore(
       await loadHistory();
 
       const year = selectedYear.value;
-      if (year !== undefined && histories.value[year]) {
+      await enqueueArchiveWrite(async () => {
+        if (year === undefined || !histories.value[year]) return;
+
         const remaining = { ...histories.value };
         delete remaining[year];
-        await indexedDbStorage.setItem(ARCHIVE_KEY, toRaw(remaining));
+        const entries: Record<string, unknown> = {
+          [ARCHIVE_KEY]: toRaw(remaining),
+        };
+        let nextVersions: EnrichmentVersions | undefined;
+        if (enrichmentVersions.value[year]) {
+          nextVersions = { ...enrichmentVersions.value };
+          delete nextVersions[year];
+          entries[VERSIONS_KEY] = nextVersions;
+        }
+
+        if (nextVersions) {
+          await indexedDbStorage.setItems(entries);
+        } else {
+          await indexedDbStorage.setItem(ARCHIVE_KEY, entries[ARCHIVE_KEY]);
+        }
         histories.value = remaining;
-      }
+        if (nextVersions) enrichmentVersions.value = nextVersions;
+      });
 
       activateYear(availableYears.value[0]);
       jobs.value = {};
+      jobRevisions.value = {};
+    };
+
+    const forgetJob = (id: string) => {
+      delete jobs.value[id];
+      delete jobRevisions.value[id];
     };
 
     return {
       histories,
       history,
       jobs,
+      jobRevisions,
+      enrichmentVersions,
+      enrichmentAttempts,
       selectedYear,
       isImporting,
       isLoading,
@@ -168,11 +257,12 @@ export const useMusicHistoryStore = defineStore(
       selectYear,
       readYearHistory,
       deleteHistory,
+      forgetJob,
     };
   },
   {
     persist: {
-      pick: ["jobs", "selectedYear"],
+      pick: ["jobs", "jobRevisions", "selectedYear"],
       storage: piniaPluginPersistedstate.localStorage(),
     },
   },

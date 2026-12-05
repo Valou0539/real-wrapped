@@ -118,10 +118,15 @@ const isActive = (to: string) => {
 };
 
 const { isWrapped } = storeToRefs(useWrappedStore());
-const { jobs, selectedYear } = storeToRefs(useMusicHistoryStore());
+const { jobs, jobRevisions, selectedYear } = storeToRefs(
+  useMusicHistoryStore(),
+);
 const canBrowse = computed(
   () =>
     isWrapped.value &&
-    !Object.values(jobs.value).some((year) => year === selectedYear.value),
+    !Object.entries(jobs.value).some(
+      ([id, year]) =>
+        year === selectedYear.value && !jobRevisions.value[id]?.automatic,
+    ),
 );
 </script>

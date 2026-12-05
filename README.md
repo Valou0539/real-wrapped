@@ -56,12 +56,64 @@ cp .env.example .env
 2. Configurer les variables d'environnement dans `.env` :
 
 ```env
-# URL de l'application
-APP_URL=http://localhost:3000
-
-# URL de l'API backend
-API_URL=https://your-api-url.com
+# Optionnel : pochettes et genres sur les fiches artistes via Spotify
+NUXT_SPOTIFY_CLIENT_ID=
+NUXT_SPOTIFY_CLIENT_SECRET=
+NUXT_SPOTIFY_MARKET=FR
 ```
+
+#### Spotify (pochettes et fiches artistes)
+
+- Créez une application sur le [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) et renseignez son Client ID / Client Secret. Les pochettes, genres et crédits d'artistes utilisent le flux Client Credentials (aucune connexion utilisateur) et le serveur renouvelle lui-même ses access tokens.
+- **Export de playlist** (bouton « Créer la playlist » sur la vue des titres) : ajoutez l'URL de redirection `http://127.0.0.1:3000/api/spotify/callback` dans les réglages de votre application Spotify (champ *Redirect URIs*) — Spotify exige `127.0.0.1` plutôt que `localhost` en HTTP, ou HTTPS. Si vous servez l'app autrement, ajustez `NUXT_SPOTIFY_REDIRECT_URI` en conséquence et déclarez exactement la même URL dans le dashboard. Au premier clic, Spotify vous demande l'autorisation (scope `playlist-modify-private` uniquement) ; les playlists créées sont privées. Les jetons sont propres à chaque navigateur : ils sont chiffrés dans un cookie de session httpOnly (clé dérivée de `NUXT_SPOTIFY_CLIENT_SECRET`), jamais partagés entre visiteurs ; changer le secret ou attendre 30 jours demande une nouvelle connexion.
+- Sans identifiants, l'application fonctionne normalement, sans pochettes ni genres Spotify sur les fiches artistes.
+- En Development Mode, le propriétaire doit disposer de Spotify Premium, et Spotify applique des limites d'accès et de [quota](https://developer.spotify.com/documentation/web-api/concepts/quota-modes).
+- `NUXT_SPOTIFY_MARKET` (par défaut `FR`) est un code pays ISO 3166-1 alpha-2 configurable.
+- L'export d'historique de l'année reste la seule source des statistiques d'écoute. Hors import, Spotify n'est interrogé que lors de l'affichage du détail d'un titre, du slide « titre n°1 » et de la fiche d'un artiste, uniquement avec le nom du titre et de l'artiste (une seule recherche, avec le seul nom de l'artiste, pour une fiche artiste) : jamais d'historique, de dates ni de durées. À l'import, Spotify est aussi interrogé pour les genres des artistes (voir la section Genres) et pour les artistes crédités sur les titres tagués « feat./ft. » ou portant une mention entre parenthèses ou crochets (voir la section Featurings) ; seuls ces genres et ces crédits d'artistes sont stockés, dans l'historique archivé sur l'appareil. Les pochettes et les genres des fiches ne sont pas archivés dans le navigateur ; le serveur met temporairement en cache les URL de pochette et les métadonnées Spotify.
+- Cache serveur : instance unique, snapshot JSON dans `.data/spotify/catalog-cache.json` (chemin configurable via `NUXT_SPOTIFY_CATALOG_CACHE_FILE`), 30 000 entrées au plus, conservées 24 h (10 min pour les absences de résultat). Les écritures sont groupées (environ 2 s) et vidées à l'arrêt propre ; un arrêt forcé peut perdre les dernières entrées. Avec Docker, montez `-v real-wrapped-data:/app/.data` pour le conserver lors du remplacement du conteneur. Un seul processus doit écrire ce fichier : ne le partagez pas entre plusieurs réplicas. Le format est versionné par une constante serveur (`SPOTIFY_CATALOG_CACHE_VERSION`), indépendante de la version du client, à incrémenter lors d'un changement de format incompatible ; une version différente invalide tout le cache et remplace le fichier.
+- Les pochettes affichées sont liées à l'album sur Spotify et accompagnées du logo Spotify, conformément aux [Design Guidelines](https://developer.spotify.com/documentation/design) et aux conditions d'utilisation ; voir aussi le [schéma OpenAPI](https://developer.spotify.com/reference/web-api/open-api-schema.yaml). Il n'y a aucune garantie de couverture complète.
+
+#### Genres
+
+Le champ `genres` de l'API Spotify est **déprécié** : Spotify peut cesser de le renvoyer à tout moment, sans préavis. De plus, la [politique Spotify](https://developer.spotify.com/policy) restreint l'utilisation des données de son API pour calculer des statistiques dérivées : cette fonctionnalité vise donc les projets personnels, à vos risques et périls.
+
+Pour les nouveaux imports, les genres sont récupérés lors de l'import via la recherche d'artistes de l'API Spotify (correspondance exacte de nom uniquement), pour tous les artistes non couverts par le catalogue administrateur — seuls les noms d'artistes sont envoyés, jamais d'historique, de dates ni de durées. Les artistes sans correspondance exacte, ceux dont le champ `genres` est absent ou vide, ainsi que les imports sans identifiants Spotify configurés obtiennent des genres vides. Les genres des historiques déjà archivés sont conservés tels quels.
+
+Le catalogue administrateur conserve la priorité sur Spotify, y compris pour les désactivations explicites :
+
+```env
+NUXT_HISTORY_GENRES='{"Artist":{"genres":["indie"],"tracks":{"Song":["dream pop"]}}}'
+```
+
+Les genres d'un titre (`tracks`) priment sur ceux de l'artiste (`genres`) ; un tableau vide désactive les genres sans repli sur Spotify. Pour les artistes et titres absents du catalogue, les genres Spotify de l'artiste sont utilisés en repli. Quand aucun genre n'est disponible, les pages de genres affichent un message d'absence d'information.
+
+#### Featurings
+
+L'export Spotify ne crédite que l'artiste principal dans `artistName` : les artistes invités n'apparaissent que dans le nom du titre, par exemple `All I Need (feat. Beth Hirsch)`. Pour les nouveaux imports, les titres dont le nom porte une mention « feat. »/« ft. » ou une parenthèse/un crochet — c'est sous cette forme que les collaborations multi-artistes non taguées apparaissent dans les exports, par exemple `Guns for Hire (from the series Arcane League of Legends)`, crédité Woodkid, Arcane et League of Legends — sont résolus une seule fois par couple artiste/titre lors de l'import, via la recherche de titres de l'API Spotify — seuls les noms du titre et de l'artiste sont envoyés, jamais d'historique, de dates ni de durées. La correspondance tolère les différences de ponctuation entre le titre de l'export et le titre canonique Spotify, ainsi que les mentions « (feat. …) » absentes du titre canonique. Les titres sans indice de collaboration peuvent être résolus pour les albums et les playlists (métadonnées seulement), sans étendre leurs crédits d'artistes : les collaborations non taguées sans parenthèse (par exemple `Under Pressure`) restent créditées au seul artiste principal.
+
+Chaque écoute compte alors intégralement pour tous les artistes crédités, sans répartition du temps d'écoute : l'artiste invité apparaît dans les classements d'artistes et sa fiche détaille les titres sur lesquels il est crédité. Les titres sans correspondance exacte conservent le crédit du seul artiste principal, tout comme les historiques déjà archivés : un nouvel import est nécessaire pour appliquer la résolution aux années déjà importées. Les genres ne sont pas récupérés pour les artistes invités, et sans identifiants Spotify configurés aucune résolution n'est tentée.
+
+#### Albums
+
+Deux formats d'historique sont acceptés à l'import : le format compact (`StreamingHistory_music_*.json`, champs `endTime`/`artistName`/`trackName`/`msPlayed`) et le format étendu de Spotify (`ts`/`ms_played`/`master_metadata_*`). Seul le format étendu fournit le nom de l'album et l'identifiant Spotify du titre ; les lignes qui ne sont pas de la musique (épisodes de podcasts) sont ignorées, et les champs personnels de l'export (adresse IP, agent utilisateur, plateforme) ne sont jamais conservés ni envoyés au serveur.
+
+À l'import, le serveur résout les albums des titres uniques via l'API Spotify — par identifiant direct quand l'export étendu le fournit, sinon par recherche — dans la limite du plafond de requêtes déjà appliqué aux autres enrichissements : la couverture peut donc être partielle, les titres les plus écoutés étant prioritaires. Le nom d'album de l'export reste prioritaire : un identifiant d'album Spotify n'est associé que si les deux noms coïncident. Les classements d'albums sont calculés localement dans le navigateur à partir de l'historique archivé, jamais côté serveur. Les historiques importés avant cette fonctionnalité n'ont pas de métadonnées d'album : un nouvel import (avec les fichiers étendus de préférence) est nécessaire pour les obtenir. Le cache serveur du catalogue Spotify est versionné (version 2) : un changement de format incompatible invalide automatiquement les anciennes entrées.
+
+### Les trois versions du traitement
+
+Trois réglages de version indépendants contrôlent quand les données sont recalculées :
+
+| Réglage | Où | Effet quand il est incrémenté |
+| --- | --- | --- |
+| `processVersion` | `app/app.config.ts` | Rejeu **local** des statistiques : l'historique archivé est recalculé dans le navigateur à chaque démarrage, rien n'est renvoyé au serveur. Le nom est conservé pour compatibilité avec l'état Pinia déjà persisté. |
+| `serverEnrichmentVersion` | `app/app.config.ts` | **Ré-enrichissement** : au démarrage, l'année actuellement sélectionnée — uniquement elle — est renvoyée depuis IndexedDB vers votre propre serveur pour être ré-enrichie ; la progression est affichée sur la page d'accueil à la place des statistiques, sans interrompre la navigation ailleurs. Une année sans version enregistrée (imports anciens) est considérée comme périmée. |
+| `SPOTIFY_CATALOG_CACHE_VERSION` | `server/services/spotify/catalog.service.ts` | **Invalidation du cache serveur** Spotify : le fichier de cache est remplacé, sans aucun effet sur les historiques archivés. |
+
+Précisions sur le ré-enrichissement :
+
+- Seuls les champs minimaux de l'année archivée sont envoyés à votre propre serveur (dates, titres, artistes, durées, ainsi que le nom d'album et l'identifiant Spotify du titre quand l'archive les porte déjà) — jamais de genre, de pochette ni de crédits calculés. Le fichier d'export d'origine n'est pas nécessaire, sauf pour les métadonnées d'album absentes de l'archive : elles ne peuvent pas être reconstruites de manière fiable sans réimport.
+- Le cache serveur Spotify n'est pas réinitialisé : son contenu reste réutilisé.
+- La version est estampillée à la soumission : un enrichissement interrompu avant la sauvegarde laisse l'année périmée et sera retenté au prochain chargement. Les autres années archivées ne sont jamais renvoyées automatiquement.
 
 ### Lancer le serveur de développement
 

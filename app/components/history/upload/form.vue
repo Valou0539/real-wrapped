@@ -76,7 +76,6 @@
 <script lang="ts" setup>
 import { Form as PrimevueForm } from "@primevue/forms";
 import type { FormSubmitEvent } from "@primevue/forms";
-import type { UploadHistoryFormValues } from "~/types/history";
 
 const yearInputId = useId();
 const { resolver, initialValues, submit, loading, responseError } =

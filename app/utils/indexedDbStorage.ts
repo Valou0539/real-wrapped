@@ -23,6 +23,32 @@ function getDB(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+const putEntries = async (
+  entries: Record<string, unknown>,
+): Promise<void> => {
+  const db = await getDB();
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readwrite");
+    const store = tx.objectStore(STORE_NAME);
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+
+    try {
+      for (const [key, value] of Object.entries(entries)) {
+        store.put(value, key);
+      }
+    } catch (error) {
+      // A synchronous failure (typically structured clone) after some puts
+      // were already queued must not commit a partial write.
+      tx.abort();
+      reject(error);
+    }
+  });
+};
+
 export const indexedDbStorage = {
   async getItem<T = unknown>(key: string): Promise<T | null> {
     const db = await getDB();
@@ -38,17 +64,11 @@ export const indexedDbStorage = {
   },
 
   async setItem(key: string, value: unknown): Promise<void> {
-    const db = await getDB();
+    await putEntries({ [key]: value });
+  },
 
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      store.put(value, key);
-
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
+  async setItems(entries: Record<string, unknown>): Promise<void> {
+    await putEntries(entries);
   },
 
   async removeItem(key: string): Promise<void> {

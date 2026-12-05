@@ -1,7 +1,5 @@
 import type { FormSubmitEvent } from "@primevue/forms";
-import type { FormComposable } from "~/types/composables";
 import { uploadHistoryResolver } from "~/constants/music-history/resolvers";
-import type { UploadHistoryFormValues } from "~/types/history";
 
 export const useUploadHistoryForm =
   (): FormComposable<UploadHistoryFormValues> => {
@@ -16,6 +14,7 @@ export const useUploadHistoryForm =
 
     const confirm = useConfirm();
     const { t } = useI18n();
+    const { serverEnrichmentVersion } = useAppConfig();
 
     const confirmReplaceYear = (year: number) =>
       new Promise<boolean>((resolve) => {
@@ -60,7 +59,7 @@ export const useUploadHistoryForm =
 
       try {
         const tracks = filterHistoryByYear(
-          await fileListToTypedObjects<MusicHistoryTrack>(form.values.files),
+          await fileListToMusicHistoryTracks(form.values.files),
           year,
         );
         if (tracks.length === 0) {
@@ -77,8 +76,26 @@ export const useUploadHistoryForm =
 
         const data = await useEnhanceHistoryRequest().execute(tracks);
 
+        // A year only ever has one tracked job: supersede any previous one —
+        // stuck errored entries would otherwise shadow the new job in the UI,
+        // and a still-running import for the same year must not complete later
+        // on top of the fresher data.
+        for (const [oldJobId, oldYear] of Object.entries(
+          musicHistoryStore.jobs,
+        )) {
+          if (oldYear !== year) continue;
+          musicHistoryStore.forgetJob(oldJobId);
+          useCancelJobRequest()
+            .execute(oldJobId)
+            .catch(() => {});
+        }
+
         musicHistoryStore.importError = undefined;
         musicHistoryStore.jobs[data.jobId] = year;
+        musicHistoryStore.jobRevisions[data.jobId] = {
+          version: serverEnrichmentVersion,
+          automatic: false,
+        };
         musicHistoryStore.isImporting = false;
         musicHistoryStore.selectYear(year);
         await navigateTo(useLocalePath()("/"));

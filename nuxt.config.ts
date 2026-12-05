@@ -73,7 +73,12 @@ export default defineNuxtConfig({
   },
 
   runtimeConfig: {
-    lastfmApiKey: "",
+    spotifyClientId: "",
+    spotifyClientSecret: "",
+    spotifyMarket: "FR",
+    spotifyCatalogCacheFile: ".data/spotify/catalog-cache.json",
+    spotifyRedirectUri: "",
+    historyGenres: "",
   },
 
   css: ["~/assets/css/main.css"],

@@ -1,7 +1,14 @@
-import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
-import type { Slide } from "~/types/wrapped";
+import {
+  ref,
+  computed,
+  watch,
+  onMounted,
+  onBeforeUnmount,
+  toValue,
+} from "vue";
+import type { MaybeRefOrGetter } from "vue";
 
-export function useSlideshow(items: Slide[]) {
+export function useSlideshow(items: MaybeRefOrGetter<Slide[]>) {
   const route = useRoute();
   const localePath = useLocalePath();
 
@@ -15,7 +22,7 @@ export function useSlideshow(items: Slide[]) {
     const parts = route.path.split("/");
     const index = parts.indexOf("slideshow");
     const slug = parts[index + 1] ?? "";
-    return items.findIndex((i) => i.slug === slug);
+    return toValue(items).findIndex((i) => i.slug === slug);
   });
 
   const togglePause = () => {
@@ -27,14 +34,14 @@ export function useSlideshow(items: Slide[]) {
   };
 
   const goToNextSlide = async () => {
-    if (currentIndex.value === items.length - 1) return;
-    const next = items[currentIndex.value + 1];
+    if (currentIndex.value === toValue(items).length - 1) return;
+    const next = toValue(items)[currentIndex.value + 1];
     if (next) await changeSlide(next);
   };
 
   const goToPrevSlide = async () => {
     if (currentIndex.value === 0) return;
-    const prev = items[currentIndex.value - 1];
+    const prev = toValue(items)[currentIndex.value - 1];
     if (prev) await changeSlide(prev);
   };
 
@@ -42,14 +49,21 @@ export function useSlideshow(items: Slide[]) {
     slideEnded.value = false;
     if (timeout.value) window.clearTimeout(timeout.value);
 
-    if (currentIndex.value === items.length - 1) return;
+    // A slug missing from the (possibly reduced) slide list must not jump
+    // back to the first slide: only auto-advance from a known position.
+    if (
+      currentIndex.value < 0 ||
+      currentIndex.value === toValue(items).length - 1
+    ) {
+      return;
+    }
 
     timeout.value = window.setTimeout(() => {
       slideEnded.value = true;
       if (isPaused.value) return;
 
       smoothGoToNextSlide();
-    }, items[currentIndex.value]?.duration);
+    }, toValue(items)[currentIndex.value]?.duration);
   };
 
   const smoothGoToNextSlide = () => {

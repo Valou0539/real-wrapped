@@ -2,8 +2,8 @@
   "music-history": {
     "upload": {
       "app": {
-        "title": "Votre Vrai {spotify} Wrapped",
-        "description": "Le Wrapped de Spotify c'est bien, mais ce n'est pas toujours précis. Il manque du temps d'écoute et s'arrête tôt dans l'année. En utilisant les vraies données d'historique de votre compte, nous générons des statistiques 100% précises de votre année musicale."
+        "title": "Votre année {spotify} en musique",
+        "description": "Importez votre historique pour retrouver vos titres, artistes et temps d’écoute par année. Ce récapitulatif est indépendant de Spotify."
       },
       "title": "Déposez vos fichiers d'historique",
       "hint": "Formats acceptés : JSON uniquement — accepte les fichiers StreamingHistory_music_*.json de Spotify",
@@ -13,7 +13,7 @@
         "spotify-privacy-link": "les paramètres de confidentialité de votre compte Spotify"
       },
       "button": "Téléverser",
-      "processing": "Récupération des genres et images en cours... Vous pouvez revenir plus tard.",
+      "processing": "Import de votre historique et récupération des genres en cours... Vous pouvez revenir plus tard.",
       "queue": "Votre traitement est en attente, il reste {count} personne devant vous | Votre traitement est en attente, il reste {count} personnes devant vous",
       "cancel": "Annuler",
       "retry": "Réessayer",
@@ -38,14 +38,18 @@
         "fetch-job": "Impossible de joindre le serveur. Votre import est toujours en cours.",
         "save-job": "L'historique importé n'a pas pu être sauvegardé sur cet appareil.",
         "load-history": "Votre historique sauvegardé n'a pas pu être lu. Veuillez réessayer.",
-        "missing-job": "La tâche d'import est introuvable."
+        "missing-job": "La tâche d'import est introuvable.",
+        "reprocess": "La mise à jour de votre historique n'a pas pu aboutir. Vos données précédentes sont conservées. Rechargez la page pour réessayer."
       },
       "dropzone": "Glissez-déposez vos fichiers ici",
       "dropzone-alt": "ou sélectionnez-en plusieurs",
       "progress": "Progression",
       "queue-chip": "En file d'attente",
       "processing-chip": "Traitement",
-      "error-chip": "Erreur"
+      "error-chip": "Erreur",
+      "reprocessing": "Nous mettons à jour votre historique {year} avec les dernières données disponibles.",
+      "reprocessing-chip": "Mise à jour",
+      "job-reprocess-year": "Mise à jour de {year}"
     },
     "reset": {
       "confirm": {
@@ -87,6 +91,7 @@
       "load-error": "Impossible de lire votre historique. Réessayez.",
       "tracks-count": "Titres ({count})",
       "artists-count": "Artistes ({count})",
+      "albums-count": "Albums ({count})",
       "genres-count": "Genres ({count})",
       "load-more": "Afficher {count} de plus",
       "back": "Retour aux résultats",
@@ -99,11 +104,30 @@
       "overallRank": "Global #{rank}",
       "short": "Rechercher"
     },
+    "spotify": {
+      "open-album": "Ouvrir l’album dans Spotify",
+      "open-artist": "Ouvrir l’artiste dans Spotify",
+      "artist-genres": "Genres sur Spotify"
+    },
     "stats": {
+      "genres-unavailable": "Aucun genre renseigné pour cette période.",
       "all": "Tout",
       "tracks": "Titres",
       "artists": "Artistes",
+      "albums": "Albums",
       "genres": "Genres",
+      "albums-legacy": "Aucun album pour cette période. Réimportez votre historique avec les fichiers étendus de Spotify pour retrouver vos albums.",
+      "albumsTable": {
+        "title": "Top {count} albums",
+        "columns": {
+          "position": "#",
+          "album": "Album",
+          "artist": "Artiste",
+          "playTime": "Temps d'écoute",
+          "plays": "Lectures",
+          "firstPlay": "Première lecture"
+        }
+      },
       "tracksTable": {
         "title": "Top {count} titres",
         "columns": {
@@ -150,6 +174,13 @@
           "plays": "Lectures"
         }
       },
+      "albumsGlobal": {
+        "cards": {
+          "totalPlayTime": "Temps d'écoute total",
+          "totalAlbums": "Nombre d'albums",
+          "totalPlayCount": "Nombre de lectures"
+        }
+      },
       "genresGlobal": {
         "cards": {
           "totalPlayTime": "Temps d'écoute total",
@@ -157,7 +188,30 @@
           "totalPlayCount": "Nombre de lectures"
         }
       },
-      "empty": "Aucune donnée disponible"
+      "empty": "Aucune donnée disponible",
+      "playlist": {
+        "create": "Créer la playlist",
+        "open": "Ouvrir la playlist sur Spotify",
+        "error": "La création de la playlist a échoué. Réessaie.",
+        "not-configured": "L'export de playlist Spotify n'est pas configuré sur le serveur.",
+        "unresolved": "{count} titre introuvable sur Spotify a été ignoré. | {count} titres introuvables sur Spotify ont été ignorés.",
+        "name": "Top titres {year}",
+        "name-month": "Top titres {month} {year}",
+        "name-artists": "Top artistes {year}",
+        "name-artists-month": "Top artistes {month} {year}",
+        "name-albums": "Top albums {year}",
+        "name-albums-month": "Top albums {month} {year}",
+        "name-entity": "Top titres {name} {year}",
+        "name-entity-month": "Top titres {name} {month} {year}",
+        "dialog-title": "Créer la playlist Spotify",
+        "name-label": "Nom de la playlist",
+        "confirm": "Créer",
+        "cancel": "Annuler",
+        "login-failed": "La connexion à Spotify a échoué ou a expiré. Réessaie.",
+        "loading": "Création de la playlist en cours…",
+        "success": "Playlist créée !",
+        "close": "Fermer"
+      }
     }
   }
 }

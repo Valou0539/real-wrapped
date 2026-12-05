@@ -3,6 +3,13 @@
   <Html :lang="locale">
     <NuxtLayout>
       <NuxtPage />
+      <ClientOnly>
+        <HistoryUploadReprocessTracker
+          v-for="jobId in automaticJobIds"
+          :key="jobId"
+          :job-id="jobId"
+        />
+      </ClientOnly>
     </NuxtLayout>
     <Toast />
     <ConfirmDialog
@@ -30,4 +37,13 @@ useHead({
 const { locale } = useI18n();
 
 usePrimevueI18n();
+
+const musicHistoryStore = useMusicHistoryStore();
+// Automatic re-enrichment jobs are tracked globally so their polling
+// survives route changes; manual imports keep their dedicated pending page.
+const automaticJobIds = computed(() =>
+  Object.keys(musicHistoryStore.jobs).filter(
+    (jobId) => musicHistoryStore.jobRevisions[jobId]?.automatic,
+  ),
+);
 </script>

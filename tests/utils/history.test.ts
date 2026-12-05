@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { fileListToTypedObjects, filterHistoryByMonth } from "~/utils/history";
+import {
+  fileListToTypedObjects,
+  filterHistoryByMonth,
+  parseMusicHistoryContent,
+} from "~/utils/history";
 import type { EnhancedMusicHistoryTrack } from "~/shared/types/music-history";
 
 // Mock File class
@@ -60,6 +64,81 @@ describe("history utils", () => {
       const fileList = createFileList([]);
       const result = await fileListToTypedObjects(fileList);
       expect(result).toEqual([]);
+    });
+  });
+
+  describe("parseMusicHistoryContent", () => {
+    const legacyRow = {
+      endTime: "2024-03-01 10:00:00",
+      artistName: "Artist",
+      trackName: "Song",
+      msPlayed: 180000,
+    };
+    const extendedRow = {
+      ts: "2024-03-01T10:00:00Z",
+      ms_played: 180000,
+      master_metadata_track_name: "Song",
+      master_metadata_album_artist_name: "Artist",
+      master_metadata_album_album_name: "The Album",
+      spotify_track_uri: "spotify:track:" + "t".repeat(22),
+      ip_addr: "203.0.113.10",
+      user_agent: "secret-agent",
+      platform: "ios",
+    };
+
+    it("parses the compact legacy format, dropping unknown fields", () => {
+      const rows = [{ ...legacyRow, unknownField: "drop me" }];
+      expect(parseMusicHistoryContent(rows)).toEqual([legacyRow]);
+    });
+
+    it("parses the extended format with album metadata, dropping privacy fields", () => {
+      const parsed = parseMusicHistoryContent([extendedRow]);
+      expect(parsed).toEqual([
+        {
+          endTime: "2024-03-01T10:00:00Z",
+          artistName: "Artist",
+          trackName: "Song",
+          msPlayed: 180000,
+          albumName: "The Album",
+          spotifyTrackId: "t".repeat(22),
+        },
+      ]);
+      const serialized = JSON.stringify(parsed);
+      expect(serialized).not.toContain("203.0.113.10");
+      expect(serialized).not.toContain("secret-agent");
+    });
+
+    it("skips non-music extended rows without failing the file", () => {
+      const episode = {
+        ts: "2024-03-01T11:00:00Z",
+        ms_played: 5000,
+        episode_name: "Podcast Episode",
+        episode_show_name: "Podcast",
+        master_metadata_track_name: null,
+        master_metadata_album_artist_name: null,
+      };
+      expect(parseMusicHistoryContent([extendedRow, episode])).toHaveLength(1);
+    });
+
+    it("parses an all-podcasts file to an empty list rather than rejecting it", () => {
+      const episode = {
+        ts: "2024-03-01T11:00:00Z",
+        ms_played: 5000,
+        episode_name: "Podcast Episode",
+        master_metadata_track_name: null,
+        master_metadata_album_artist_name: null,
+      };
+      expect(parseMusicHistoryContent([episode])).toEqual([]);
+    });
+
+    it("rejects empty input, non-arrays and unrecognized rows", () => {
+      expect(parseMusicHistoryContent([])).toBeNull();
+      expect(parseMusicHistoryContent({})).toBeNull();
+      expect(parseMusicHistoryContent([{ random: true }])).toBeNull();
+      expect(parseMusicHistoryContent([legacyRow, { random: true }])).toBeNull();
+      expect(
+        parseMusicHistoryContent([{ endTime: "x", artistName: 1 }]),
+      ).toBeNull();
     });
   });
 

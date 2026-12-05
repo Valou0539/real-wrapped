@@ -97,7 +97,7 @@
               :class="[
                 'ui-chip h-10! text-[15px]! font-bold!',
                 {
-                  'ui-chip-on border-wrapped-fg! bg-wrapped-fg':
+                  'ui-chip-on border-wrapped-fg! bg-wrapped-fg text-wrapped-bg':
                     activeTab === tab.value,
                 },
               ]"
@@ -109,7 +109,7 @@
 
           <div class="gap-4.5 flex max-h-[50vh] flex-col overflow-y-auto">
             <p
-              v-if="hasVisibleResults(activeTab)!"
+              v-if="!hasVisibleResults(activeTab)"
               class="text-wrapped-fg/70 text-sm"
             >
               {{ $t("music-history.search.empty") }}
@@ -133,12 +133,28 @@
                 class="text-wrapped-fg hover:bg-wrapped-hover flex min-h-14 items-center gap-3.5 rounded-[14px] px-3 py-1.5 no-underline"
                 @click="isSearchOpen = false"
               >
+                <WrappedTrackCover
+                  v-if="entry.type === 'track' && entry.subtitle"
+                  :artist="entry.subtitle"
+                  :track="entry.name"
+                  :spotify-track-id="entry.spotifyTrackId"
+                  class="size-11!"
+                />
                 <span class="flex min-w-0 flex-1 flex-col">
-                  <b class="truncate text-[17px]">{{ entry.name }}</b>
+                  <b
+                    class="truncate text-[17px]"
+                    :class="{ capitalize: group.type === 'genre' }"
+                    >{{ entry.name }}</b
+                  >
                   <small
                     v-if="entry.subtitle"
                     class="text-wrapped-fg/80 truncate text-sm"
-                    >{{ entry.subtitle }}</small
+                    >{{
+                      formatTrackArtists({
+                        artistName: entry.subtitle ?? "",
+                        artists: entry.artists,
+                      })
+                    }}</small
                   >
                 </span>
                 <span class="font-display text-wrapped-orange text-xl"
@@ -163,9 +179,8 @@
 
 <script lang="ts" setup>
 import { MagnifyingGlassIcon } from "@heroicons/vue/24/outline";
-import type { WrappedSearchEntry } from "~/types/wrappedSearch";
 
-type SearchTab = "best" | "track" | "artist" | "genre";
+type SearchTab = "best" | "track" | "artist" | "album" | "genre";
 
 const LOAD_STEP = 20;
 const BEST_LIMIT = 5;
@@ -176,11 +191,12 @@ const searchTabs: { value: SearchTab; label: string }[] = [
   { value: "best", label: "music-history.search.tabs.best" },
   { value: "track", label: "music-history.stats.tracks" },
   { value: "artist", label: "music-history.stats.artists" },
+  { value: "album", label: "music-history.stats.albums" },
   { value: "genre", label: "music-history.stats.genres" },
 ];
 
 const route = useRoute();
-const { artistLink, genreLink, trackLink } = useWrappedEntityLinks();
+const { albumLink, artistLink, genreLink, trackLink } = useWrappedEntityLinks();
 
 const musicHistoryStore = useMusicHistoryStore();
 const { selectedYear } = storeToRefs(musicHistoryStore);
@@ -198,8 +214,17 @@ let loadGeneration = 0;
 
 const hasHistory = computed(() => !!searchHistory.value?.length);
 
+const month = useWrappedMonth();
 const index = computed(() =>
   buildWrappedSearchIndex(searchHistory.value ?? []),
+);
+// Album keys are month-dependent (identity resolution is annual, but a
+// month-scoped detail page 404s for albums without plays that month): other
+// tabs stay annual, album results are re-scoped to the selected month.
+const monthIndex = computed(() =>
+  month.value === "all"
+    ? index.value
+    : buildWrappedSearchIndex(searchHistory.value ?? [], month.value),
 );
 
 const loadSearchHistory = async () => {
@@ -230,16 +255,27 @@ const query = ref("");
 const limits = reactive({
   track: LOAD_STEP,
   artist: LOAD_STEP,
+  album: LOAD_STEP,
   genre: LOAD_STEP,
 });
 
 const resetLimits = () => {
   limits.track = LOAD_STEP;
   limits.artist = LOAD_STEP;
+  limits.album = LOAD_STEP;
   limits.genre = LOAD_STEP;
 };
 
-const results = computed(() => searchWrappedIndex(index.value, query.value));
+const results = computed(() => {
+  const entries = searchWrappedIndex(index.value, query.value);
+  if (month.value === "all") return entries;
+  return [
+    ...entries.filter((entry) => entry.type !== "album"),
+    ...searchWrappedIndex(monthIndex.value, query.value).filter(
+      (entry) => entry.type === "album",
+    ),
+  ];
+});
 
 const resultGroups = computed(() => [
   {
@@ -251,6 +287,11 @@ const resultGroups = computed(() => [
     type: "artist" as const,
     title: "music-history.search.artists-count",
     items: results.value.filter((entry) => entry.type === "artist"),
+  },
+  {
+    type: "album" as const,
+    title: "music-history.search.albums-count",
+    items: results.value.filter((entry) => entry.type === "album"),
   },
   {
     type: "genre" as const,
@@ -282,6 +323,7 @@ const entityLink = (entry: WrappedSearchEntry) => {
   if (entry.type === "track") {
     return trackLink(entry.subtitle ?? "", entry.name);
   }
+  if (entry.type === "album") return albumLink(entry.key);
 
   return entry.type === "genre" ? genreLink(entry.key) : artistLink(entry.key);
 };

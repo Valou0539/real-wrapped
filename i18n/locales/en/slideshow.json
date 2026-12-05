@@ -73,6 +73,24 @@
         "description": "Your top 5 most listened to artists."
       }
     },
+    "topAlbum": {
+      "title": "The album of your year",
+      "subtitle": "The one you played inside out.",
+      "unavailable": "Your albums will appear here after you reimport your history.",
+      "seo": {
+        "title": "Your favorite album",
+        "description": "The album you listened to the most this year."
+      }
+    },
+    "topAlbumsList": {
+      "title": "Your Top 5",
+      "titleAccent": "Albums",
+      "unavailable": "Your albums will appear here after you reimport your history.",
+      "seo": {
+        "title": "Your Top 5 Albums",
+        "description": "Your 5 most listened to albums."
+      }
+    },
     "topHour": {
       "title": "Your peak listening hour",
       "subtitle": "That's when your music takes up the most space: mostly in the {daypart}.",
