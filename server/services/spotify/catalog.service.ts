@@ -9,6 +9,7 @@ import {
   type SpotifyUpstreamError,
 } from "./request-limits";
 import type {
+  SpotifyArtistCredit,
   SpotifyArtistGenres,
   SpotifyCover,
   SpotifyTrackResolution,
@@ -18,16 +19,17 @@ const TOKEN_URL = "https://accounts.spotify.com/api/token";
 const SEARCH_URL = "https://api.spotify.com/v1/search";
 const TRACKS_URL = "https://api.spotify.com/v1/tracks";
 const ALBUMS_URL = "https://api.spotify.com/v1/albums";
+const ARTISTS_URL = "https://api.spotify.com/v1/artists";
 const REQUEST_TIMEOUT = 4000;
 const PATIENT_MAX_RETRIES = 6;
 const ALBUM_URL_PATTERN =
   /^https:\/\/open\.spotify\.com\/album\/[A-Za-z0-9]{22}$/;
 const ARTIST_URL_PATTERN =
   /^https:\/\/open\.spotify\.com\/artist\/[A-Za-z0-9]{22}$/;
-const TRACK_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
+const SPOTIFY_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
 const MARKET_PATTERN = /^[A-Z]{2}$/;
-// Bump when cached keys or values change incompatibly.
-const SPOTIFY_CATALOG_CACHE_VERSION = 3;
+const SPOTIFY_CATALOG_CACHE_VERSION = 4;
+const PREVIOUS_COMPATIBLE_CACHE_VERSION = 3;
 
 export interface SpotifyCatalogOptions {
   clientId: string;
@@ -61,11 +63,12 @@ interface SpotifyAlbum {
 interface SpotifyTrack {
   id?: string;
   name?: string;
-  artists?: { name?: string }[];
+  artists?: { id?: string; name?: string }[];
   album?: SpotifyAlbum;
 }
 
 interface SpotifyArtist {
+  id?: string;
   name?: string;
   external_urls?: { spotify?: string };
   genres?: string[];
@@ -79,6 +82,7 @@ interface SpotifySearchResponse {
 interface CachedTrack {
   id?: string;
   artists: string[];
+  artistCredits?: SpotifyArtistCredit[];
   cover: SpotifyCover | null;
   albumName?: string;
   spotifyAlbumId?: string;
@@ -91,9 +95,34 @@ interface CacheEntry {
 
 const normalize = (name: string) =>
   name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+export { normalize as normalizeSpotifyName };
 const trackSearchCacheKey = (artistName: string, trackName: string) =>
   `track:${JSON.stringify([normalize(artistName), normalize(trackName)])}`;
 const searchTerm = (name: string) => name.replace(/["\\]/g, " ").trim();
+const artistGenresIdCacheKey = (artistId: string) =>
+  `artist-genres-id:${artistId}`;
+
+const parseArtistGenres = (
+  artist: SpotifyArtist | null,
+): SpotifyArtistGenres | null => {
+  const artistUrl = artist?.external_urls?.spotify;
+  if (
+    typeof artistUrl !== "string" ||
+    !ARTIST_URL_PATTERN.test(artistUrl) ||
+    !Array.isArray(artist?.genres)
+  ) {
+    return null;
+  }
+  const genres = [
+    ...new Set(
+      artist.genres
+        .filter((genre) => typeof genre === "string")
+        .map((genre) => genre.trim())
+        .filter(Boolean),
+    ),
+  ];
+  return genres.length ? { artistUrl, genres } : null;
+};
 
 // Punctuation differs between the export titles and Spotify's canonical ones
 // ("(from the series…)" vs "- from the series…"): compare alphanumerics only.
@@ -263,12 +292,14 @@ export const createSpotifyCatalog = ({
       const parsed = JSON.parse(
         await readFile(persistentCachePath, "utf8"),
       ) as { version?: unknown; entries?: unknown } | null;
-      if (parsed?.version !== SPOTIFY_CATALOG_CACHE_VERSION) {
+      const needsUpgrade =
+        parsed?.version === PREVIOUS_COMPATIBLE_CACHE_VERSION;
+      if (parsed?.version !== SPOTIFY_CATALOG_CACHE_VERSION && !needsUpgrade) {
         cacheDirty = true;
         await flushCache();
         return;
       }
-      if (!parsed.entries || typeof parsed.entries !== "object") return;
+      if (!parsed?.entries || typeof parsed.entries !== "object") return;
 
       const now = Date.now();
       let expiredEntries = false;
@@ -280,7 +311,9 @@ export const createSpotifyCatalog = ({
         }
       }
       const trimmed = trimCache();
-      if (expiredEntries || trimmed) schedulePersistentCacheWrite();
+      if (needsUpgrade || expiredEntries || trimmed) {
+        schedulePersistentCacheWrite();
+      }
     } catch {
       /* missing or unreadable snapshot is a cache miss */
     }
@@ -304,7 +337,7 @@ export const createSpotifyCatalog = ({
     if (
       !track ||
       typeof track.id !== "string" ||
-      !TRACK_ID_PATTERN.test(track.id) ||
+      !SPOTIFY_ID_PATTERN.test(track.id) ||
       !Array.isArray(track.artists) ||
       !track.artists.every((artist) => typeof artist === "string") ||
       !("cover" in track) ||
@@ -591,7 +624,7 @@ export const createSpotifyCatalog = ({
   // immune to the search-matching pitfalls (renamed titles, punctuation).
   // Shares the search slot limiter so bulk cover loads never stampede Spotify.
   const getCatalogItemById = async <T>(
-    baseUrl: typeof TRACKS_URL | typeof ALBUMS_URL,
+    baseUrl: typeof TRACKS_URL | typeof ALBUMS_URL | typeof ARTISTS_URL,
     itemId: string,
     patient = false,
   ): Promise<T | null> => {
@@ -599,7 +632,12 @@ export const createSpotifyCatalog = ({
       throw new SpotifyCatalogError(503, "Spotify catalog is not configured");
     }
 
-    const endpoint = baseUrl === TRACKS_URL ? "tracks" : "albums";
+    const endpoint =
+      baseUrl === TRACKS_URL
+        ? "tracks"
+        : baseUrl === ALBUMS_URL
+          ? "albums"
+          : "artists";
     for (let renewed = false; ;) {
       requestLimits.assertQuotaAvailable(endpoint);
       const accessToken = await getToken();
@@ -611,7 +649,9 @@ export const createSpotifyCatalog = ({
               retry: 0,
               timeout: REQUEST_TIMEOUT,
               headers: { Authorization: `Bearer ${accessToken}` },
-              query: { market: countryCode },
+              ...(endpoint === "artists"
+                ? {}
+                : { query: { market: countryCode } }),
             }),
           endpoint,
           patient,
@@ -652,12 +692,24 @@ export const createSpotifyCatalog = ({
 
   const projectTrack = (item: SpotifyTrack): CachedTrack => {
     const albumName = item.album?.name?.trim();
+    const artistCredits: SpotifyArtistCredit[] = [];
+    for (const artist of item.artists ?? []) {
+      const name = typeof artist?.name === "string" ? artist.name.trim() : "";
+      if (
+        name &&
+        typeof artist.id === "string" &&
+        SPOTIFY_ID_PATTERN.test(artist.id)
+      ) {
+        artistCredits.push({ id: artist.id, name });
+      }
+    }
     const track: CachedTrack = {
-      ...(item.id && TRACK_ID_PATTERN.test(item.id) ? { id: item.id } : {}),
+      ...(item.id && SPOTIFY_ID_PATTERN.test(item.id) ? { id: item.id } : {}),
       artists: creditedArtists(item) ?? [],
+      ...(artistCredits.length ? { artistCredits } : {}),
       cover: coverFromTrack(item),
       ...(albumName ? { albumName } : {}),
-      ...(item.album?.id && TRACK_ID_PATTERN.test(item.album.id)
+      ...(item.album?.id && SPOTIFY_ID_PATTERN.test(item.album.id)
         ? { spotifyAlbumId: item.album.id }
         : {}),
     };
@@ -672,6 +724,13 @@ export const createSpotifyCatalog = ({
       ? {
           id: track.id,
           artists: [...track.artists],
+          ...(track.artistCredits?.length
+            ? {
+                artistCredits: track.artistCredits.map((credit) => ({
+                  ...credit,
+                })),
+              }
+            : {}),
           ...(track.albumName ? { albumName: track.albumName } : {}),
           ...(track.spotifyAlbumId
             ? { spotifyAlbumId: track.spotifyAlbumId }
@@ -700,7 +759,7 @@ export const createSpotifyCatalog = ({
       trackName,
     }: { patient?: boolean; artistName?: string; trackName?: string } = {},
   ): Promise<SpotifyTrackResolution | null> => {
-    if (!TRACK_ID_PATTERN.test(trackId)) return null;
+    if (!SPOTIFY_ID_PATTERN.test(trackId)) return null;
     if (persistentCachePath) {
       await (persistentCacheLoad ??= loadPersistentCache());
     }
@@ -726,7 +785,7 @@ export const createSpotifyCatalog = ({
   const findAlbumCoverById = async (
     albumId: string,
   ): Promise<SpotifyCover | null> => {
-    if (!TRACK_ID_PATTERN.test(albumId)) return null;
+    if (!SPOTIFY_ID_PATTERN.test(albumId)) return null;
     return cached(`album-cover:${albumId}`, async () =>
       coverFromAlbum(
         (await getCatalogItemById<SpotifyAlbum>(ALBUMS_URL, albumId)) ??
@@ -738,7 +797,7 @@ export const createSpotifyCatalog = ({
   const findCoverById = async (
     trackId: string,
   ): Promise<SpotifyCover | null> => {
-    if (!TRACK_ID_PATTERN.test(trackId)) return null;
+    if (!SPOTIFY_ID_PATTERN.test(trackId)) return null;
     return cached(`cover-id:${trackId}`, async () => {
       return (await resolveTrackById(trackId, false))?.cover ?? null;
     });
@@ -796,26 +855,31 @@ export const createSpotifyCatalog = ({
         (artist): artist is SpotifyArtist =>
           typeof artist?.name === "string" && normalize(artist.name) === wanted,
       );
-      if (matches.length !== 1) return null;
-      const artist = matches[0];
-      const artistUrl = artist?.external_urls?.spotify;
+      const [artist] = matches;
+      if (!artist || matches.length !== 1) return null;
+      const result = parseArtistGenres(artist);
       if (
-        !artistUrl ||
-        !ARTIST_URL_PATTERN.test(artistUrl) ||
-        !Array.isArray(artist?.genres)
+        result &&
+        typeof artist.id === "string" &&
+        SPOTIFY_ID_PATTERN.test(artist.id)
       ) {
-        return null;
+        const key = cacheStorageKey(artistGenresIdCacheKey(artist.id));
+        if (!readCache(key)?.value) storeCache(key, result);
       }
-      const genres = [
-        ...new Set(
-          artist.genres
-            .filter((genre) => typeof genre === "string")
-            .map((genre) => genre.trim())
-            .filter(Boolean),
-        ),
-      ];
-      return genres.length ? { artistUrl, genres } : null;
+      return result;
     });
+  };
+
+  const findArtistGenresById = async (
+    artistId: string,
+    { patient = false }: { patient?: boolean } = {},
+  ): Promise<SpotifyArtistGenres | null> => {
+    if (!SPOTIFY_ID_PATTERN.test(artistId)) return null;
+    return cached(artistGenresIdCacheKey(artistId), async () =>
+      parseArtistGenres(
+        await getCatalogItemById<SpotifyArtist>(ARTISTS_URL, artistId, patient),
+      ),
+    );
   };
 
   const resolveTrack = async (
@@ -860,6 +924,7 @@ export const createSpotifyCatalog = ({
     findCover,
     findCoverById,
     findArtistGenres,
+    findArtistGenresById,
     findTrack,
     findTrackById,
     findTrackArtists,

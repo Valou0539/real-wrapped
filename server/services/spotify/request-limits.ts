@@ -62,6 +62,7 @@ export type SpotifyEndpoint =
   | "search"
   | "tracks"
   | "albums"
+  | "artists"
   | "playlist-create"
   | "playlist-items";
 

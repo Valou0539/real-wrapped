@@ -428,7 +428,7 @@ describe("enhance-history job genre enrichment", () => {
     ).toHaveLength(1);
   });
 
-  it("counts both work kinds in one shared progress total", async () => {
+  it("reports monotonic progress while resolving tracks before artist genres", async () => {
     const pending: { q: string; resolve: (value: unknown) => void }[] = [];
     fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
       if (isToken(url)) return token();
@@ -446,50 +446,53 @@ describe("enhance-history job genre enrichment", () => {
     ]);
     const processing = service.startProcessing(jobId);
 
-    // Total work units: 2 artist lookups + 4 track resolutions.
     await vi.waitFor(() => expect(pending).toHaveLength(4));
+    expect(pending.every(({ q }) => q.startsWith("track:"))).toBe(true);
     expect(service.getJob(jobId)?.progress).toBe(0);
 
     const answer = (q: string, payload: unknown) => {
       const index = pending.findIndex((entry) => entry.q === q);
-      pending.splice(index, 1)[0]?.resolve(payload);
+      expect(index).toBeGreaterThanOrEqual(0);
+      pending.splice(index, 1)[0].resolve(payload);
     };
 
-    answer('artist:"Artist One"', artistsPayload(artistItem("Artist One")));
-    await vi.waitFor(() =>
-      expect(service.getJob(jobId)?.progress).toBe(Math.floor((1 / 6) * 100)),
-    );
-    answer(
-      'track:"Duet (feat. Guest)" artist:"Artist One"',
-      tracksPayload(trackItem("Duet (feat. Guest)", ["Artist One", "Guest"])),
-    );
-    await vi.waitFor(() =>
-      expect(service.getJob(jobId)?.progress).toBe(Math.floor((2 / 6) * 100)),
-    );
-    answer('artist:"Artist Two"', artistsPayload(artistItem("Artist Two")));
-    answer(
-      'track:"Collab ft. Partner" artist:"Artist Two"',
-      tracksPayload(trackItem("Collab ft. Partner", ["Artist Two", "Partner"])),
-    );
-
-    // Flush the remaining plain-track resolutions as workers pick them up.
-    let finished = false;
-    void processing.then(() => {
-      finished = true;
-    });
-    while (!finished) {
-      for (const entry of pending.splice(0)) {
-        entry.resolve(tracksPayload());
-      }
-      await new Promise((resolve) => setTimeout(resolve, 5));
+    const trackAnswers = [
+      ['track:"Plain One" artist:"Artist One"', tracksPayload()],
+      ['track:"Plain Two" artist:"Artist Two"', tracksPayload()],
+      [
+        'track:"Duet (feat. Guest)" artist:"Artist One"',
+        tracksPayload(trackItem("Duet (feat. Guest)", ["Artist One", "Guest"])),
+      ],
+      [
+        'track:"Collab ft. Partner" artist:"Artist Two"',
+        tracksPayload(
+          trackItem("Collab ft. Partner", ["Artist Two", "Partner"]),
+        ),
+      ],
+    ] as const;
+    for (const [index, [q, payload]] of trackAnswers.entries()) {
+      answer(q, payload);
+      await vi.waitFor(() =>
+        expect(service.getJob(jobId)?.progress).toBe(
+          Math.floor(((index + 1) / 4) * 70),
+        ),
+      );
+      if (index < 3) expect(artistSearches()).toHaveLength(0);
     }
 
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    answer('artist:"Artist One"', artistsPayload(artistItem("Artist One")));
+    await vi.waitFor(() => expect(service.getJob(jobId)?.progress).toBe(85));
+    answer('artist:"Artist Two"', artistsPayload(artistItem("Artist Two")));
     await processing;
     const job = service.getJob(jobId);
     expect(job?.status).toBe("completed");
     expect(job?.progress).toBe(100);
     expect(job?.result?.[2]?.artists).toEqual(["Artist One", "Guest"]);
     expect(job?.result?.[3]?.artists).toEqual(["Artist Two", "Partner"]);
+    expect(job?.result?.map(({ genres }) => genres)).toEqual(
+      Array.from({ length: 4 }, () => ["rock"]),
+    );
   });
 
   it("applies the consecutive-error stop rule across both work kinds", async () => {
@@ -523,36 +526,52 @@ describe("enhance-history job genre enrichment", () => {
     // The job completed but is flagged partial so the year is not stamped.
     expect(job?.enrichmentPartial).toBe(true);
     expect(searchCalls().length).toBeLessThan(14);
+    expect(artistSearches()).toHaveLength(0);
   });
 
-  it("keeps direct track metadata when search quota is exhausted", async () => {
-    runtimeConfig.values.historyGenres = JSON.stringify({
-      Artist: { genres: ["admin genre"] },
-    });
+  it("keeps distinct credited artist IDs and direct metadata when search quota is exhausted", async () => {
+    const credited = { id: "b".repeat(22), name: " Ａrtist  Name " };
+    const homonym = { id: "d".repeat(22), name: "Artist Name" };
+    const guest = { id: "g".repeat(22), name: "Guest" };
+    const trackIds = ["a", "b", "c"].map((letter) => letter.repeat(22));
+    const creditsByTrack = new Map([
+      [trackIds[0], [guest, credited]],
+      [trackIds[1], [credited, guest]],
+      [trackIds[2], [homonym]],
+    ]);
     fetchMock.mockImplementation(async (url: string) => {
       if (isToken(url)) return token();
+      const id = url.split("/").pop()!;
       if (url.includes("/tracks/")) {
-        const id = url.split("/").pop();
         return {
-          ...trackItem("Direct Song", ["Artist"], albumPayload("Direct Album")),
+          ...trackItem("Direct Song", [], albumPayload("Direct Album")),
           id,
+          artists: creditsByTrack.get(id),
+        };
+      }
+      if (url.includes("/artists/")) {
+        if (id !== credited.id && id !== homonym.id) {
+          throw new Error(`Unexpected artist ID ${id}`);
+        }
+        return {
+          id,
+          external_urls: { spotify: `https://open.spotify.com/artist/${id}` },
+          genres: id === credited.id ? ["rock"] : ["jazz"],
         };
       }
       throw httpError(429, {}, { error: { reason: "QUOTA_EXCEEDED" } });
     });
 
     const direct = (id: string, msPlayed: number) => ({
-      ...track("Artist", `Direct ${id}`),
+      ...track("Artist Name", `Direct ${id}`),
       spotifyTrackId: id,
       msPlayed,
     });
     const service = await importJobService();
     const jobId = service.createJob([
-      { ...track("Artist", "Quota Search"), msPlayed: 4_000 },
-      { ...track("Artist", "Blocked Search"), msPlayed: 100 },
-      direct("a".repeat(22), 3_000),
-      direct("b".repeat(22), 2_000),
-      direct("c".repeat(22), 1_000),
+      { ...track("Artist Name", "Quota Search"), msPlayed: 4_000 },
+      { ...track("Artist Name", "Blocked Search"), msPlayed: 100 },
+      ...trackIds.map((id, index) => direct(id, 3_000 - index * 1_000)),
     ]);
     await service.startProcessing(jobId);
 
@@ -564,17 +583,75 @@ describe("enhance-history job genre enrichment", () => {
     // The first search reaches Spotify and sets the endpoint quota; the other
     // search-resolution units are rejected locally without another upstream hit.
     expect(trackSearches()).toHaveLength(1);
+    expect(artistSearches()).toHaveLength(0);
     expect(
       fetchMock.mock.calls.filter(([url]) => String(url).includes("/tracks/")),
     ).toHaveLength(3);
+    expect(
+      fetchMock.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.includes("/artists/")),
+    ).toEqual(
+      [credited.id, homonym.id].map(
+        (id) => `https://api.spotify.com/v1/artists/${id}`,
+      ),
+    );
+    expect(job?.result?.map(({ genres }) => genres)).toEqual([
+      [],
+      [],
+      ["rock"],
+      ["rock"],
+      ["jazz"],
+    ]);
     expect(job?.result?.[0]).not.toHaveProperty("spotifyTrackId");
     expect(job?.result?.[1]).not.toHaveProperty("spotifyTrackId");
     expect(job?.result?.[2]).toMatchObject({
       albumName: "Direct Album",
       spotifyAlbumId: "c".repeat(22),
       spotifyTrackId: "a".repeat(22),
-      artists: ["Artist"],
+      artists: ["Guest", "Ａrtist  Name"],
     });
+    expect(job?.result?.[2]).not.toHaveProperty("artistCredits");
+  });
+
+  it("deduplicates normalized fallbacks but never substitutes them for a known ID", async () => {
+    const artist = { id: "b".repeat(22), name: "Artist" };
+    const homonym = { id: "c".repeat(22), name: "Artist" };
+    const guest = { id: "g".repeat(22), name: "Guest" };
+    const trackIds = ["x", "y", "z"].map((letter) => letter.repeat(22));
+    const creditsByTrack = new Map([
+      [trackIds[0], [artist]],
+      [trackIds[1], [artist, homonym]],
+      [trackIds[2], [guest]],
+    ]);
+    fetchMock.mockImplementation(async (url: string, init?: SearchInit) => {
+      if (isToken(url)) return token();
+      const id = url.split("/").pop()!;
+      if (url.includes("/tracks/")) return { id, artists: creditsByTrack.get(id) };
+      if (url === `https://api.spotify.com/v1/artists/${artist.id}`) {
+        return { genres: [] };
+      }
+      if (init?.query?.q === 'artist:"Artist"') {
+        return artistsPayload(artistItem("Artist", ["pop"]));
+      }
+      throw new Error(`Unexpected request: ${url} ${init?.query?.q ?? ""}`);
+    });
+
+    const job = await runJob(
+      trackIds.map((id, index) => ({
+        ...track(index === 2 ? " ＡRTIST " : "Artist", `Song ${index}`),
+        spotifyTrackId: id,
+      })),
+    );
+    expect(job?.result?.map(({ genres }) => genres)).toEqual([
+      [],
+      ["pop"],
+      ["pop"],
+    ]);
+    expect(searchCalls().slice(3).map(([url]) => url)).toEqual([
+      `https://api.spotify.com/v1/artists/${artist.id}`,
+      "https://api.spotify.com/v1/search",
+    ]);
   });
 
   it("stops pulling new work once a processing job is cancelled", async () => {
@@ -599,7 +676,7 @@ describe("enhance-history job genre enrichment", () => {
     expect(service.getJob(jobId)).toBeUndefined();
 
     // In-flight lookups settle, but no further unit is ever started.
-    pending.forEach(({ resolve }) => resolve(artistsPayload()));
+    pending.forEach(({ resolve }) => resolve(tracksPayload()));
     await processing;
     expect(searchCalls()).toHaveLength(4);
   });

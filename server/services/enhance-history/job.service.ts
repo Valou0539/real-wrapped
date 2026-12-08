@@ -2,6 +2,7 @@ import type { EnhanceHistoryJob, JobState } from "./types";
 export type { EnhanceHistoryJob };
 import { createGenreLookup } from "./genres.service";
 import {
+  normalizeSpotifyName,
   SpotifyCatalogError,
   type createSpotifyCatalog,
 } from "../spotify/catalog.service";
@@ -24,7 +25,7 @@ export class JobQueueFullError extends Error {
   }
 }
 
-const ARTIST_WORKERS = 4;
+const SPOTIFY_WORKERS = 4;
 const MAX_CONSECUTIVE_ERRORS = 10;
 const MARKET_PATTERN = /^[A-Z]{2}$/;
 // Shared process-wide singleton: the catalog's 24h cache is shared across
@@ -229,117 +230,181 @@ interface TrackWork {
   totalMsPlayed: number;
 }
 
-type WorkItem =
-  { kind: "artist"; artist: string } | ({ kind: "track" } & TrackWork);
+const trackWorkKey = (track: MusicHistoryTrack): string =>
+  track.spotifyTrackId
+    ? `id:${track.spotifyTrackId}`
+    : JSON.stringify([track.artistName, track.trackName]);
+
+type GenreWork =
+  | { key: string; artistId: string }
+  | { key: string; artistName: string };
+
+const artistIdForRow = (
+  track: SpotifyTrackResolution | undefined,
+  normalizedName: string,
+): string | undefined => {
+  let artistId: string | undefined;
+  for (const credit of track?.artistCredits ?? []) {
+    if (normalizeSpotifyName(credit.name) !== normalizedName) continue;
+    if (artistId && artistId !== credit.id) return undefined;
+    artistId = credit.id;
+  }
+  return artistId;
+};
 
 interface EnrichmentResults {
   genres: Map<string, string[]>;
-  trackResolutions: Map<string, SpotifyTrackResolution | undefined>;
+  genreKeys: Map<number, string>;
+  trackResolutions: Map<string, SpotifyTrackResolution>;
   stoppedEarly: boolean;
   spotifyLimited: boolean;
 }
 
 /**
- * Fetches artist genres and track metadata (credits, album) from Spotify with
- * a single worker pool, so progress updates stay meaningful across both kinds
- * of work. Artists that cannot be matched or that fail keep empty genres, and
- * unresolved tracks keep no `artists` or album metadata; after
- * MAX_CONSECUTIVE_ERRORS consecutive failures (counted in completion order,
- * across both kinds) the remaining work is skipped.
+ * Resolves track metadata first so genre work can use credited Spotify IDs.
+ * All stages share the same worker and circuit-breaker logic.
  */
 const fetchSpotifyEnrichment = async (
-  artists: string[],
+  tracks: MusicHistoryTrack[],
+  lookupResults: (string[] | undefined)[],
+  allowedArtists: Set<string>,
   trackWork: TrackWork[],
-  onProgress: (done: number, total: number) => void,
+  onProgress: (progress: number) => void,
   shouldStop: () => boolean = () => false,
 ): Promise<EnrichmentResults> => {
   const genres = new Map<string, string[]>();
-  const trackResolutions = new Map<
-    string,
-    SpotifyTrackResolution | undefined
-  >();
-
-  const workItems: WorkItem[] = [
-    ...artists.map((artist): WorkItem => ({ kind: "artist", artist })),
-    ...trackWork.map((work): WorkItem => ({ kind: "track", ...work })),
-  ];
-  const total = workItems.length;
-  let index = 0;
-  let done = 0;
+  const genreKeys = new Map<number, string>();
+  const trackResolutions = new Map<string, SpotifyTrackResolution>();
   let consecutiveErrors = 0;
   let loggedErrors = 0;
   let stopped = false;
   let spotifyLimited = false;
 
-  const nextItem = (): WorkItem | undefined => {
-    if (stopped || shouldStop() || index >= workItems.length) return undefined;
-    return workItems[index++];
+  const runWorkers = async <T>(
+    work: T[],
+    lookup: (item: T) => Promise<void>,
+    reportDone: (done: number) => void,
+  ): Promise<void> => {
+    let index = 0;
+    let done = 0;
+    const worker = async (): Promise<void> => {
+      while (!stopped && !shouldStop() && index < work.length) {
+        try {
+          await lookup(work[index++]!);
+          // A null result means "no match", not a failure.
+          consecutiveErrors = 0;
+        } catch (error) {
+          if (error instanceof SpotifyCatalogError && error.statusCode === 429) {
+            spotifyLimited = true;
+          } else {
+            consecutiveErrors++;
+            // Keep failures diagnosable without logging every lookup.
+            if (loggedErrors < 3) {
+              loggedErrors++;
+              const status = (error as { statusCode?: number })?.statusCode;
+              console.warn(
+                `Spotify enrichment lookup failed${status ? ` (${status})` : ""}:`,
+                (error as Error)?.message ?? error,
+              );
+            }
+            if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS && !stopped) {
+              stopped = true;
+              console.warn(
+                `Spotify enrichment stopped after ${MAX_CONSECUTIVE_ERRORS} consecutive errors; remaining artists and tracks will have no Spotify enrichment.`,
+              );
+            }
+          }
+        }
+        reportDone(++done);
+      }
+    };
+    const workerCount = Math.min(SPOTIFY_WORKERS, work.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
   };
 
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      const item = nextItem();
-      if (item === undefined) return;
-      try {
-        if (item.kind === "artist") {
-          const result = await getCatalog().findArtistGenres(item.artist, {
+  const trackStageEnd = allowedArtists.size ? 70 : 100;
+  await runWorkers(
+    trackWork,
+    async (item) => {
+      // An export-provided ID is authoritative; do not search for a substitute.
+      const result = item.spotifyTrackId
+        ? await getCatalog().findTrackById(item.spotifyTrackId, {
+            patient: true,
+            artistName: item.artistName,
+            trackName: item.trackName,
+          })
+        : await getCatalog().findTrack(item.artistName, item.trackName, {
             patient: true,
           });
-          // A null result means "no match", not a failure.
-          genres.set(item.artist, result?.genres ?? []);
-        } else {
-          // An export-provided Spotify id is authoritative: resolve it
-          // directly and never fall back to a fuzzy search that could match
-          // the wrong edition.
-          const result = item.spotifyTrackId
-            ? await getCatalog().findTrackById(item.spotifyTrackId, {
-                patient: true,
-                artistName: item.artistName,
-                trackName: item.trackName,
-              })
-            : await getCatalog().findTrack(item.artistName, item.trackName, {
-                patient: true,
-              });
-          trackResolutions.set(item.key, result ?? undefined);
-        }
-        consecutiveErrors = 0;
-      } catch (error) {
-        if (item.kind === "artist") {
-          genres.set(item.artist, []);
-        } else {
-          trackResolutions.set(item.key, undefined);
-        }
-        if (error instanceof SpotifyCatalogError && error.statusCode === 429) {
-          spotifyLimited = true;
-        } else {
-          consecutiveErrors++;
-          // Individual failures decide whether the year ever needs a manual
-          // version bump, so keep them diagnosable — a few samples, not one
-          // line per exhausted-quota lookup.
-          if (loggedErrors < 3) {
-            loggedErrors++;
-            const status = (error as { statusCode?: number })?.statusCode;
-            console.warn(
-              `Spotify enrichment lookup failed${status ? ` (${status})` : ""}:`,
-              (error as Error)?.message ?? error,
-            );
-          }
-          if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS && !stopped) {
-            stopped = true;
-            console.warn(
-              `Spotify enrichment stopped after ${MAX_CONSECUTIVE_ERRORS} consecutive errors; remaining artists and tracks will have no Spotify enrichment.`,
-            );
-          }
+      if (result) trackResolutions.set(item.key, result);
+    },
+    (done) => onProgress(Math.floor((done / trackWork.length) * trackStageEnd)),
+  );
+
+  if (allowedArtists.size && !stopped && !shouldStop()) {
+    const direct = new Map<string, GenreWork>();
+    const fallback = new Map<string, GenreWork>();
+    tracks.forEach((track, index) => {
+      if (
+        lookupResults[index] !== undefined ||
+        !allowedArtists.has(track.artistName)
+      ) {
+        return;
+      }
+      const name = normalizeSpotifyName(track.artistName);
+      const artistId = artistIdForRow(
+        trackResolutions.get(trackWorkKey(track)),
+        name,
+      );
+      if (artistId) {
+        const key = `id:${artistId}`;
+        genreKeys.set(index, key);
+        if (!direct.has(key)) direct.set(key, { key, artistId });
+      } else {
+        const key = `name:${name}`;
+        genreKeys.set(index, key);
+        if (!fallback.has(key)) {
+          fallback.set(key, { key, artistName: track.artistName });
         }
       }
-      done++;
-      onProgress(done, total);
-    }
-  };
+    });
 
-  const workerCount = Math.min(ARTIST_WORKERS, workItems.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return { genres, trackResolutions, stoppedEarly: stopped, spotifyLimited };
+    // Homonyms can produce multiple IDs per allowed name. The cap is on work
+    // units, not rows, and direct matches get the remaining budget first.
+    const budget = MAX_SPOTIFY_ENRICHMENT_ITEMS - trackWork.length;
+    const directWork = [...direct.values()].slice(0, budget);
+    const fallbackWork = [...fallback.values()].slice(
+      0,
+      budget - directWork.length,
+    );
+    const total = directWork.length + fallbackWork.length;
+    const fetchGenres = async (item: GenreWork) => {
+      const result =
+        "artistId" in item
+          ? await getCatalog().findArtistGenresById(item.artistId, {
+              patient: true,
+            })
+          : await getCatalog().findArtistGenres(item.artistName, {
+              patient: true,
+            });
+      if (result) genres.set(item.key, result.genres);
+    };
+    const reportGenres = (done: number) =>
+      onProgress(
+        trackStageEnd + Math.floor((done / total) * (100 - trackStageEnd)),
+      );
+    await runWorkers(directWork, fetchGenres, reportGenres);
+    await runWorkers(fallbackWork, fetchGenres, (done) =>
+      reportGenres(directWork.length + done),
+    );
+  }
+  return {
+    genres,
+    genreKeys,
+    trackResolutions,
+    stoppedEarly: stopped,
+    spotifyLimited,
+  };
 };
 
 export const startProcessing = async (jobId: string): Promise<void> => {
@@ -389,9 +454,7 @@ export const startProcessing = async (jobId: string): Promise<void> => {
     // total listening time so the most-played titles get covered first.
     const trackWorkByKey = new Map<string, TrackWork>();
     for (const track of job.tracks) {
-      const key = track.spotifyTrackId
-        ? `id:${track.spotifyTrackId}`
-        : JSON.stringify([track.artistName, track.trackName]);
+      const key = trackWorkKey(track);
       const existing = trackWorkByKey.get(key);
       if (existing) {
         existing.totalMsPlayed += track.msPlayed;
@@ -411,11 +474,7 @@ export const startProcessing = async (jobId: string): Promise<void> => {
       (a, b) => b.totalMsPlayed - a.totalMsPlayed,
     );
 
-    let spotifyGenres = new Map<string, string[]>();
-    let trackResolutions = new Map<
-      string,
-      SpotifyTrackResolution | undefined
-    >();
+    let enrichment: EnrichmentResults | undefined;
     // Reserve room for track metadata on large histories without raising the job cap.
     const reservedTrackWork = Math.min(
       orderedTrackWork.length,
@@ -431,16 +490,16 @@ export const startProcessing = async (jobId: string): Promise<void> => {
     );
     const totalWork = limitedArtistsToFetch.length + limitedTrackWork.length;
     if (totalWork > 0 && isSpotifyConfigured()) {
-      const enrichment = await fetchSpotifyEnrichment(
-        limitedArtistsToFetch,
+      enrichment = await fetchSpotifyEnrichment(
+        job.tracks,
+        lookupResults,
+        new Set(limitedArtistsToFetch),
         limitedTrackWork,
-        (done, total) => {
-          job.progress = Math.floor((done / total) * 100);
+        (progress) => {
+          job.progress = progress;
         },
         () => !!job.cancelled,
       );
-      spotifyGenres = enrichment.genres;
-      trackResolutions = enrichment.trackResolutions;
       if (enrichment.stoppedEarly || enrichment.spotifyLimited) {
         job.enrichmentPartial = true;
       }
@@ -449,29 +508,26 @@ export const startProcessing = async (jobId: string): Promise<void> => {
 
     if (job.cancelled) return;
 
-    const normalizeAlbumName = (value: string): string =>
-      value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-
     job.result = job.tracks.map((track, index) => {
-      const key = track.spotifyTrackId
-        ? `id:${track.spotifyTrackId}`
-        : JSON.stringify([track.artistName, track.trackName]);
-      const resolution = trackResolutions.get(key);
+      const resolution = enrichment?.trackResolutions.get(trackWorkKey(track));
+      const genreKey = enrichment?.genreKeys.get(index);
       const albumName = track.albumName ?? resolution?.albumName;
       // An export-provided album name is authoritative: never attach a
       // Spotify album id that belongs to a different album title.
       const spotifyAlbumId =
         !track.albumName ||
         (resolution?.albumName &&
-          normalizeAlbumName(track.albumName) ===
-            normalizeAlbumName(resolution.albumName))
+          normalizeSpotifyName(track.albumName) ===
+            normalizeSpotifyName(resolution.albumName))
           ? resolution?.spotifyAlbumId
           : undefined;
       const spotifyTrackId = track.spotifyTrackId ?? resolution?.id;
       return {
         ...track,
         genres:
-          lookupResults[index] ?? spotifyGenres.get(track.artistName) ?? [],
+          lookupResults[index] ??
+          (genreKey ? enrichment?.genres.get(genreKey) : undefined) ??
+          [],
         ...(albumName ? { albumName } : {}),
         ...(spotifyAlbumId ? { spotifyAlbumId } : {}),
         ...(resolution?.artists.length ? { artists: resolution.artists } : {}),

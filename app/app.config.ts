@@ -6,5 +6,5 @@ export default defineAppConfig({
   processVersion: "2.1.3",
   // Server enrichment version: bump when server-side enrichment changes; the
   // selected year's archive is re-submitted from IndexedDB for re-enrichment.
-  serverEnrichmentVersion: "2.4.2",
+  serverEnrichmentVersion: "2.4.3",
 });
