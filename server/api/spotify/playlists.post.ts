@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createPlaylistWithTracks } from "../../services/spotify/playlist.service";
 import { SpotifyCatalogError } from "../../services/spotify/catalog.service";
+import { toSpotifyHttpError } from "../../services/spotify/catalog-http";
 import {
   isSpotifyUserAuthConfigured,
   isUserAuthenticated,
@@ -52,10 +53,7 @@ export default defineEventHandler(async (event) => {
     );
   } catch (error) {
     if (error instanceof SpotifyCatalogError) {
-      throw createError({
-        statusCode: error.statusCode,
-        statusMessage: error.message,
-      });
+      throw toSpotifyHttpError(event, error);
     }
     throw error;
   }

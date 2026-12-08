@@ -9,10 +9,11 @@ export interface EnhanceHistoryJob {
   createdAt: number;
   ownerKey: string;
   cancelled?: boolean;
-  // Set when the Spotify circuit breaker stopped the enrichment early: the
-  // result is usable but incomplete, and the year must not be stamped with
-  // the enrichment version so a later boot retries once quota resets.
+  // Set when Spotify enrichment is incomplete: the result is usable but the
+  // year must not be stamped with the enrichment version so a later boot
+  // retries once quota resets.
   enrichmentPartial?: boolean;
+  spotifyLimited?: boolean;
 }
 
 export interface JobState {
@@ -23,4 +24,5 @@ export interface JobState {
   error?: string;
   queuePosition?: number;
   enrichmentPartial?: boolean;
+  spotifyLimited?: boolean;
 }

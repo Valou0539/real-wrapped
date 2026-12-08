@@ -18,11 +18,17 @@ vi.mock("~/utils/indexedDbStorage", () => ({
 const mockProcessHistory = vi.hoisted(() => vi.fn());
 const mockNavigateTo = vi.hoisted(() => vi.fn());
 const mockFetch = vi.hoisted(() => vi.fn());
+const mockToast = vi.hoisted(() => vi.fn());
+
+vi.mock("primevue/usetoast", () => ({
+  useToast: () => ({ add: mockToast }),
+}));
 
 mockNuxtImport("useMusicHistoryProcessor", () => () => ({
   processHistory: mockProcessHistory,
 }));
 mockNuxtImport("navigateTo", () => mockNavigateTo);
+mockNuxtImport("useI18n", () => () => ({ t: (key: string) => key }));
 mockNuxtImport("$fetch", () => mockFetch);
 
 const POLLING_INTERVAL = 10000;
@@ -150,6 +156,61 @@ describe("useEnhanceHistoryProgress", () => {
     expect(store.isImporting).toBe(false);
     expect(store.jobs).toEqual({});
     expect(mockNavigateTo).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it("warns after a manual import when Spotify enrichment was limited", async () => {
+    const store = useMusicHistoryStore();
+    store.jobs = { "job-1": 2025 };
+    store.jobRevisions = {
+      "job-1": { version: "2.1.0", automatic: false },
+    };
+    store.isImporting = true;
+    mockFetch.mockResolvedValueOnce({
+      ...completedState("job-1"),
+      enrichmentPartial: true,
+      spotifyLimited: true,
+    });
+
+    const wrapper = mountTracker("job-1");
+    wrapper.vm.startTracking();
+    await flush();
+
+    expect(indexedDbStorage.setItem).toHaveBeenCalledWith(
+      "music-history-years",
+      { 2025: [track2025] },
+    );
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ severity: "warn", life: 8000 }),
+    );
+    expect(String(mockToast.mock.calls[0]?.[0]?.summary)).toContain(
+      "music-history.spotify.enrichment-partial",
+    );
+    expect(store.isImporting).toBe(false);
+    expect(mockNavigateTo).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it("does not warn for an automatic limited enrichment", async () => {
+    const store = useMusicHistoryStore();
+    store.jobs = { "job-1": 2025 };
+    store.jobRevisions = {
+      "job-1": { version: "2.1.0", automatic: true },
+    };
+    mockFetch.mockResolvedValueOnce({
+      ...completedState("job-1"),
+      enrichmentPartial: true,
+      spotifyLimited: true,
+    });
+
+    const wrapper = mountTracker("job-1");
+    wrapper.vm.startTracking();
+    await flush();
+
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockNavigateTo).not.toHaveBeenCalled();
 
     wrapper.unmount();
   });

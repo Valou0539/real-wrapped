@@ -2,8 +2,8 @@
  * Shared cover loader: every cover in the app funnels through here so Spotify
  * is never spammed. At most MAX_CONCURRENT requests run at once (the server
  * enforces the same cap upstream), identical lookups in flight are deduplicated,
- * and failures retry with exponential backoff — honoring the server's
- * Retry-After when rate limited.
+ * and transient failures retry with exponential backoff. Rate-limited
+ * responses already waited server-side and are not retried here.
  *
  * The deduplicated request deliberately outlives individual callers: a
  * component unmounting never cancels work another visible component relies on.
@@ -60,12 +60,17 @@ const loadCover = async (
       );
       return response.cover;
     } catch (error) {
+      if (
+        (error as { response?: { status?: number } })?.response?.status ===
+        429
+      ) {
+        return null;
+      }
       if (attempt === MAX_ATTEMPTS - 1) return null;
 
-      // One failure is never final: transient 503/504s and short rate limits
-      // usually clear within seconds — honor Retry-After when the server
-      // provides one, otherwise back off exponentially. Longer cooldowns are
-      // not worth blocking a decorative cover for.
+      // One failure is never final: transient 503/504s usually clear within
+      // seconds. Longer cooldowns are not worth blocking a decorative cover
+      // for, and the API owns rate-limit retries.
       const wait = Math.min(
         Math.max(1000 * 2 ** attempt, retryAfterMs(error)),
         MAX_WAIT_MS,
@@ -113,6 +118,12 @@ const loadAlbumCover = async (
       );
       return response.cover;
     } catch (error) {
+      if (
+        (error as { response?: { status?: number } })?.response?.status ===
+        429
+      ) {
+        return null;
+      }
       if (attempt === MAX_ATTEMPTS - 1) return null;
 
       const wait = Math.min(

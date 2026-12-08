@@ -2,6 +2,20 @@ import { createError, setResponseHeader, type H3Event } from "h3";
 import { createSpotifyCatalog, SpotifyCatalogError } from "./catalog.service";
 import { getSharedSpotifyCatalog } from "./catalog-instance";
 
+export const toSpotifyHttpError = (
+  event: H3Event,
+  error: SpotifyCatalogError,
+) => {
+  if (error.retryAfter !== undefined) {
+    setResponseHeader(event, "Retry-After", error.retryAfter);
+  }
+  return createError({
+    statusCode: error.statusCode,
+    statusMessage: error.message,
+    ...(error.reason ? { data: { reason: error.reason } } : {}),
+  });
+};
+
 export const useSpotifyCatalog = async <T>(
   event: H3Event,
   action: (catalog: ReturnType<typeof createSpotifyCatalog>) => Promise<T>,
@@ -17,12 +31,6 @@ export const useSpotifyCatalog = async <T>(
         statusMessage: "Spotify catalog unavailable",
       });
     }
-    if (error.retryAfter !== undefined) {
-      setResponseHeader(event, "Retry-After", String(error.retryAfter));
-    }
-    throw createError({
-      statusCode: error.statusCode,
-      statusMessage: error.message,
-    });
+    throw toSpotifyHttpError(event, error);
   }
 };

@@ -18,6 +18,26 @@ const runtimeConfig = vi.hoisted(() => ({
 }));
 mockNuxtImport("useRuntimeConfig", () => () => runtimeConfig.values);
 
+const spotifyLimitsMock = vi.hoisted(() => ({
+  current: undefined as any,
+}));
+vi.mock(
+  "../../server/services/spotify/request-limits",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../server/services/spotify/request-limits")
+      >();
+    return {
+      ...actual,
+      getSharedSpotifyRequestLimits: () => {
+        spotifyLimitsMock.current ??= actual.createSpotifyRequestLimits(0);
+        return spotifyLimitsMock.current;
+      },
+    };
+  },
+);
+
 const ARTIST_URL = "https://open.spotify.com/artist/" + "b".repeat(22);
 
 const token = () => ({ access_token: "tok", expires_in: 3600 });
@@ -28,9 +48,14 @@ const artistItem = (name: string, genres: string[] = ["rock"]) => ({
   genres,
 });
 const artistsPayload = (...items: unknown[]) => ({ artists: { items } });
-const httpError = (status: number) =>
+const httpError = (
+  status: number,
+  headers: Record<string, string> = {},
+  data?: unknown,
+) =>
   Object.assign(new Error("secret upstream details"), {
-    response: { status, headers: new Headers() },
+    response: { status, headers: new Headers(headers) },
+    data,
   });
 
 const track = (artistName: string, trackName: string) => ({
@@ -91,6 +116,7 @@ const runJob = async (tracks: MusicHistoryTrack[]) => {
 
 beforeEach(() => {
   fetchMock.mockReset();
+  spotifyLimitsMock.current = undefined;
   runtimeConfig.values.spotifyClientId = "id";
   runtimeConfig.values.spotifyClientSecret = "secret";
   runtimeConfig.values.spotifyMarket = "FR";
@@ -497,6 +523,58 @@ describe("enhance-history job genre enrichment", () => {
     // The job completed but is flagged partial so the year is not stamped.
     expect(job?.enrichmentPartial).toBe(true);
     expect(searchCalls().length).toBeLessThan(14);
+  });
+
+  it("keeps direct track metadata when search quota is exhausted", async () => {
+    runtimeConfig.values.historyGenres = JSON.stringify({
+      Artist: { genres: ["admin genre"] },
+    });
+    fetchMock.mockImplementation(async (url: string) => {
+      if (isToken(url)) return token();
+      if (url.includes("/tracks/")) {
+        const id = url.split("/").pop();
+        return {
+          ...trackItem("Direct Song", ["Artist"], albumPayload("Direct Album")),
+          id,
+        };
+      }
+      throw httpError(429, {}, { error: { reason: "QUOTA_EXCEEDED" } });
+    });
+
+    const direct = (id: string, msPlayed: number) => ({
+      ...track("Artist", `Direct ${id}`),
+      spotifyTrackId: id,
+      msPlayed,
+    });
+    const service = await importJobService();
+    const jobId = service.createJob([
+      { ...track("Artist", "Quota Search"), msPlayed: 4_000 },
+      { ...track("Artist", "Blocked Search"), msPlayed: 100 },
+      direct("a".repeat(22), 3_000),
+      direct("b".repeat(22), 2_000),
+      direct("c".repeat(22), 1_000),
+    ]);
+    await service.startProcessing(jobId);
+
+    const job = service.getJob(jobId);
+    expect(job?.status).toBe("completed");
+    expect(job?.enrichmentPartial).toBe(true);
+    expect(job?.spotifyLimited).toBe(true);
+    expect(service.getJobState(jobId)?.spotifyLimited).toBe(true);
+    // The first search reaches Spotify and sets the endpoint quota; the other
+    // search-resolution units are rejected locally without another upstream hit.
+    expect(trackSearches()).toHaveLength(1);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).includes("/tracks/")),
+    ).toHaveLength(3);
+    expect(job?.result?.[0]).not.toHaveProperty("spotifyTrackId");
+    expect(job?.result?.[1]).not.toHaveProperty("spotifyTrackId");
+    expect(job?.result?.[2]).toMatchObject({
+      albumName: "Direct Album",
+      spotifyAlbumId: "c".repeat(22),
+      spotifyTrackId: "a".repeat(22),
+      artists: ["Artist"],
+    });
   });
 
   it("stops pulling new work once a processing job is cancelled", async () => {

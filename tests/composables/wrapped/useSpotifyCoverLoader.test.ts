@@ -85,23 +85,22 @@ describe("fetchSpotifyCover", () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("honors the server Retry-After over the default backoff", async () => {
+  it("does not retry a server-side 429 quota failure", async () => {
     const rateLimited = Object.assign(new Error("429"), {
-      response: { headers: new Headers({ "retry-after": "5" }) },
+      response: {
+        status: 429,
+        headers: new Headers({ "retry-after": "5" }),
+        _data: { error: { reason: "QUOTA_EXCEEDED" } },
+      },
     });
-    mockFetch
-      .mockRejectedValueOnce(rateLimited)
-      .mockResolvedValueOnce({ cover: COVER });
+    mockFetch.mockRejectedValueOnce(rateLimited);
     const { fetchSpotifyCover } = await importLoader();
 
     const promise = fetchSpotifyCover("Artist", "Song");
     await flush();
 
-    await vi.advanceTimersByTimeAsync(4_999);
+    expect(await promise).toBeNull();
     expect(mockFetch).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(await promise).toEqual(COVER);
-    expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
 it("passes the Spotify track id to the query and deduplicates by id", async () => {

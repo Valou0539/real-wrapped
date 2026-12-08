@@ -177,6 +177,7 @@ const createPlaylist = async (name: string, allowLoginRedirect = true) => {
       unresolved: unknown[];
     }>("/api/spotify/playlists", {
       method: "POST",
+      retry: 0,
       body: {
         name,
         description: "",
@@ -204,7 +205,10 @@ const createPlaylist = async (name: string, allowLoginRedirect = true) => {
       }
       return;
     }
-    error.value = "music-history.stats.playlist.error";
+    error.value =
+      status === 429
+        ? "music-history.spotify.temporarily-unavailable"
+        : "music-history.stats.playlist.error";
     step.value = "result";
   } finally {
     loading.value = false;

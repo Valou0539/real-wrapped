@@ -1,5 +1,10 @@
 import type { H3Event } from "h3";
 import { SpotifyCatalogError } from "./catalog.service";
+import {
+  getSharedSpotifyRequestLimits,
+  spotifyStatus,
+  type SpotifyUpstreamError,
+} from "./request-limits";
 import { getSharedSpotifyCatalog } from "./catalog-instance";
 import { getUserAccessToken } from "./user-auth.service";
 
@@ -33,38 +38,30 @@ export interface PlaylistResult {
 
 const authedFetch = async <T>(
   event: H3Event,
+  endpoint: "playlist-create" | "playlist-items",
   path: string,
   options: Record<string, unknown> = {},
 ): Promise<T> => {
+  const limits = getSharedSpotifyRequestLimits();
+  const retryBudget = { remaining: 3 };
   for (let attempt = 0; attempt < 3; attempt++) {
-    const accessToken = await getUserAccessToken(event);
     try {
-      return await $fetch<T, `https://${string}`>(`${API_URL}${path}`, {
-        retry: 0,
-        timeout: REQUEST_TIMEOUT,
-        headers: { Authorization: `Bearer ${accessToken}` },
-        ...options,
-      });
+      return await limits.run(
+        endpoint,
+        async () => {
+          const accessToken = await getUserAccessToken(event);
+          return $fetch<T, `https://${string}`>(`${API_URL}${path}`, {
+            retry: 0,
+            timeout: REQUEST_TIMEOUT,
+            headers: { Authorization: `Bearer ${accessToken}` },
+            ...options,
+          });
+        },
+        retryBudget,
+      );
     } catch (rawError) {
-      const error = rawError as {
-        response?: { status?: number; headers?: Headers };
-      };
-      const status = error.response?.status;
-      if (status === 429 && attempt < 2) {
-        const retryAfter = Number(
-          error.response?.headers?.get("retry-after") ?? 1,
-        );
-        await new Promise((resolve) =>
-          setTimeout(
-            resolve,
-            Math.min(
-              Number.isFinite(retryAfter) ? retryAfter * 1000 : 1000,
-              15_000,
-            ),
-          ),
-        );
-        continue;
-      }
+      if (rawError instanceof SpotifyCatalogError) throw rawError;
+      const status = spotifyStatus(rawError as SpotifyUpstreamError);
       if (status === 401) {
         throw new SpotifyCatalogError(401, "Spotify user session expired");
       }
@@ -97,8 +94,12 @@ export const createPlaylistWithTracks = async (
     throw new SpotifyCatalogError(400, "No tracks to add");
   }
 
-  // Fail fast before any resolution work when the session is missing/expired.
+  // Fail fast before any resolution work when the session is missing/expired
+  // or either playlist endpoint is already inside a quota cooldown.
   await getUserAccessToken(event);
+  const limits = getSharedSpotifyRequestLimits();
+  limits.assertQuotaAvailable("playlist-create");
+  limits.assertQuotaAvailable("playlist-items");
 
   // Resolve missing Spotify ids, in input order, through the shared catalog
   // (24h cache + patient retry + concurrency cap already in place there).
@@ -113,7 +114,10 @@ export const createPlaylistWithTracks = async (
           track.trackName,
           { patient: true },
         );
-      } catch {
+      } catch (error) {
+        if (error instanceof SpotifyCatalogError && error.statusCode === 429) {
+          throw error;
+        }
         return null;
       }
     }),
@@ -136,9 +140,11 @@ export const createPlaylistWithTracks = async (
     throw new SpotifyCatalogError(404, "No track could be resolved on Spotify");
   }
 
+  limits.assertQuotaAvailable("playlist-items");
+
   const playlist = await authedFetch<{
     external_urls?: { spotify?: string };
-  }>(event, "/me/playlists", {
+  }>(event, "playlist-create", "/me/playlists", {
     method: "POST",
     body: { name, description, public: false },
   });
@@ -151,10 +157,15 @@ export const createPlaylistWithTracks = async (
   // Order is significant: sequential batches so the playlist matches the
   // ranking. 100 items per request max (API limit).
   for (let offset = 0; offset < uris.length; offset += BATCH_SIZE) {
-    await authedFetch(event, `/playlists/${playlistId}/items`, {
-      method: "POST",
-      body: { uris: uris.slice(offset, offset + BATCH_SIZE) },
-    });
+    await authedFetch(
+      event,
+      "playlist-items",
+      `/playlists/${playlistId}/items`,
+      {
+        method: "POST",
+        body: { uris: uris.slice(offset, offset + BATCH_SIZE) },
+      },
+    );
   }
 
   return { playlistUrl, added: uris.length, unresolved };

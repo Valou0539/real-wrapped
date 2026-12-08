@@ -8,14 +8,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSpotifyCatalog,
   SpotifyCatalogError,
+  type SpotifyCatalogOptions,
 } from "../../server/services/spotify/catalog.service";
+import {
+  createSpotifyRequestLimits,
+} from "../../server/services/spotify/request-limits";
 
 const fetchMock = vi.hoisted(() => vi.fn());
 mockNuxtImport("$fetch", () => fetchMock);
 const ALBUM = "https://open.spotify.com/album/" + "a".repeat(22);
 const IMAGE = "https://i.scdn.co/image/abc";
 
-const options = { clientId: " id ", clientSecret: " secret ", market: "fr" };
+let options: SpotifyCatalogOptions;
 const token = (expires_in = 3600, access_token = "tok") => ({
   access_token,
   expires_in,
@@ -46,6 +50,12 @@ const tokenCalls = () => fetchMock.mock.calls.filter(([url]) => isToken(url));
 
 beforeEach(() => {
   fetchMock.mockReset();
+  options = {
+    clientId: " id ",
+    clientSecret: " secret ",
+    market: "fr",
+    requestLimits: createSpotifyRequestLimits(0),
+  };
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2024-01-01T00:00:00Z"));
 });
@@ -272,23 +282,27 @@ describe("createSpotifyCatalog", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("returns a bounded 429 and shares the cooldown without calling upstream", async () => {
+  it("shares the full Retry-After cooldown between distinct searches", async () => {
     fetchMock
       .mockResolvedValueOnce(token())
-      .mockRejectedValueOnce(httpError(429, { "retry-after": "30" }));
+      .mockRejectedValueOnce(httpError(429, { "retry-after": "35" }));
     const catalog = createSpotifyCatalog(options);
-    await expect(catalog.findCover("A", "B")).rejects.toMatchObject({
-      statusCode: 429,
-      retryAfter: 30,
-    });
-    await expect(catalog.findArtistGenres("C")).rejects.toMatchObject({
-      statusCode: 429,
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const first = catalog.findCover("A", "B");
+    await vi.advanceTimersByTimeAsync(0);
+    const second = catalog.findCover("C", "D");
+    fetchMock.mockImplementation(
+      async (_url: string, init?: { query?: { q?: string } }) =>
+        init?.query?.q?.includes('track:"B"')
+          ? search(item("B", "A"))
+          : search(item("D", "C")),
+    );
 
-    await vi.advanceTimersByTimeAsync(30_000);
-    fetchMock.mockResolvedValueOnce(search());
-    expect(await catalog.findCover("C", "D")).toBeNull();
+    await vi.advanceTimersByTimeAsync(34_999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(first).resolves.not.toBeNull();
+    await expect(second).resolves.not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it("returns distinct genres from the single exact artist match", async () => {
@@ -485,44 +499,150 @@ describe("createSpotifyCatalog", () => {
         () => new Promise((_, reject) => rejectSearch.push(reject)),
       );
     const catalog = createSpotifyCatalog(options);
-    const first = catalog.findCover("A", "B").catch((e) => e);
-    const second = catalog.findCover("C", "D").catch((e) => e);
+    const first = catalog.findCover("A", "B");
+    const second = catalog.findCover("C", "D");
     await vi.advanceTimersByTimeAsync(0);
     expect(rejectSearch).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
     rejectSearch[0]!(httpError(429, { "retry-after": "30" }));
-    expect(await first).toMatchObject({ statusCode: 429, retryAfter: 30 });
     rejectSearch[1]!(httpError(429, { "retry-after": "1" }));
-    expect(await second).toMatchObject({ statusCode: 429, retryAfter: 30 });
+    fetchMock.mockImplementation(
+      async (_url: string, init?: { query?: { q?: string } }) =>
+        init?.query?.q?.includes('track:"B"')
+          ? search(item("B", "A"))
+          : search(item("D", "C")),
+    );
 
-    await vi.advanceTimersByTimeAsync(1_000);
-    await expect(catalog.findCover("E", "F")).rejects.toMatchObject({
-      statusCode: 429,
-      retryAfter: 29,
-    });
+    await vi.advanceTimersByTimeAsync(29_999);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(first).resolves.not.toBeNull();
+    await expect(second).resolves.not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
-  it("stops after two inline retries", async () => {
+  it("uses a one-second fallback and stops after three 429 retries", async () => {
     fetchMock.mockResolvedValueOnce(token()).mockRejectedValue(httpError(429));
     const promise = createSpotifyCatalog(options)
       .findCover("A", "B")
       .catch((e) => e);
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(await promise).toMatchObject({ statusCode: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(await promise).toMatchObject({ statusCode: 429, retryAfter: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
-  it("applies a minimum cooldown on quota exhaustion without retrying", async () => {
+  it("blocks the search endpoint for the quota cooldown without retrying", async () => {
     fetchMock
       .mockResolvedValueOnce(token())
       .mockRejectedValueOnce(
         httpError(429, {}, { error: { reason: "QUOTA_EXCEEDED" } }),
       );
-    await expect(
-      createSpotifyCatalog(options).findCover("A", "B"),
-    ).rejects.toMatchObject({ statusCode: 429, retryAfter: 60 });
+    const catalog = createSpotifyCatalog(options);
+    await expect(catalog.findCover("A", "B")).rejects.toMatchObject({
+      statusCode: 429,
+      retryAfter: 60,
+      reason: "QUOTA_EXCEEDED",
+    });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(catalog.findArtistGenres("C")).rejects.toMatchObject({
+      statusCode: 429,
+      reason: "QUOTA_EXCEEDED",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    await expect(catalog.findCover("X", "Y")).rejects.toMatchObject({
+      statusCode: 429,
+      reason: "QUOTA_EXCEEDED",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    fetchMock.mockResolvedValueOnce(search());
+    expect(await catalog.findCover("C", "D")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses the exact quota Retry-After and leaves direct endpoints available", async () => {
+    fetchMock
+      .mockResolvedValueOnce(token())
+      .mockRejectedValueOnce(
+        httpError(
+          429,
+          { "retry-after": "5" },
+          { error: { reason: "QUOTA_EXCEEDED" } },
+        ),
+      );
+    const catalog = createSpotifyCatalog(options);
+    await expect(catalog.findCover("A", "B")).rejects.toMatchObject({
+      statusCode: 429,
+      retryAfter: 5,
+      reason: "QUOTA_EXCEEDED",
+    });
+
+    fetchMock.mockResolvedValueOnce(item("Song", "Artist"));
+    await expect(
+      catalog.findCoverById("t".repeat(22)),
+    ).resolves.not.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    await expect(catalog.findCover("C", "D")).rejects.toMatchObject({
+      statusCode: 429,
+      reason: "QUOTA_EXCEEDED",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    fetchMock.mockResolvedValueOnce(search());
+    expect(await catalog.findCover("C", "D")).toBeNull();
+  });
+
+  it("spaces concurrent requests through the real shared limiter", async () => {
+    const limits = createSpotifyRequestLimits();
+    const start = Date.now();
+    const times: number[] = [];
+    const request = async () => {
+      times.push(Date.now() - start);
+    };
+    const requests = [
+      limits.run("search", request),
+      limits.run("search", request),
+      limits.run("search", request),
+    ];
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(times).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(times).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(times).toEqual([0, 100]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(times).toEqual([0, 100, 200]);
+    await Promise.all(requests);
+  });
+
+  it("honors an HTTP-date Retry-After header", async () => {
+    const limits = createSpotifyRequestLimits(0);
+    let calls = 0;
+    const promise = limits.run("search", async () => {
+      calls++;
+      if (calls === 1) {
+        throw httpError(429, {
+          "retry-after": new Date(Date.now() + 2000).toUTCString(),
+        });
+      }
+      return "ok";
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(promise).resolves.toBe("ok");
+    expect(calls).toBe(2);
   });
 
   it("matches track titles despite punctuation differences", async () => {

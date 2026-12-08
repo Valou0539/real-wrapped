@@ -1,4 +1,5 @@
 import { createSpotifyCatalog } from "./catalog.service";
+import { getSharedSpotifyRequestLimits } from "./request-limits";
 
 /**
  * Process-wide shared catalog instance: the 24h search cache, token and rate
@@ -15,6 +16,7 @@ export const getSharedSpotifyCatalog = (): ReturnType<
     clientSecret: config.spotifyClientSecret,
     market: config.spotifyMarket,
     cacheFilePath: config.spotifyCatalogCacheFile,
+    requestLimits: getSharedSpotifyRequestLimits(),
   });
   return catalog;
 };

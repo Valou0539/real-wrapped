@@ -1,7 +1,10 @@
 import type { EnhanceHistoryJob, JobState } from "./types";
 export type { EnhanceHistoryJob };
 import { createGenreLookup } from "./genres.service";
-import type { createSpotifyCatalog } from "../spotify/catalog.service";
+import {
+  SpotifyCatalogError,
+  type createSpotifyCatalog,
+} from "../spotify/catalog.service";
 import type { SpotifyTrackResolution } from "../../../shared/types/spotify";
 import { getSharedSpotifyCatalog } from "../spotify/catalog-instance";
 
@@ -145,6 +148,7 @@ export const getJobState = (jobId: string): JobState | null => {
     result: job.result,
     error: job.error,
     ...(job.enrichmentPartial ? { enrichmentPartial: true } : {}),
+    ...(job.spotifyLimited ? { spotifyLimited: true } : {}),
   };
 
   // Ajouter la position dans la queue si le job est en attente
@@ -232,6 +236,7 @@ interface EnrichmentResults {
   genres: Map<string, string[]>;
   trackResolutions: Map<string, SpotifyTrackResolution | undefined>;
   stoppedEarly: boolean;
+  spotifyLimited: boolean;
 }
 
 /**
@@ -264,6 +269,7 @@ const fetchSpotifyEnrichment = async (
   let consecutiveErrors = 0;
   let loggedErrors = 0;
   let stopped = false;
+  let spotifyLimited = false;
 
   const nextItem = (): WorkItem | undefined => {
     if (stopped || shouldStop() || index >= workItems.length) return undefined;
@@ -303,23 +309,27 @@ const fetchSpotifyEnrichment = async (
         } else {
           trackResolutions.set(item.key, undefined);
         }
-        consecutiveErrors++;
-        // Individual failures decide whether the year ever needs a manual
-        // version bump, so keep them diagnosable — a few samples, not one
-        // line per exhausted-quota lookup.
-        if (loggedErrors < 3) {
-          loggedErrors++;
-          const status = (error as { statusCode?: number })?.statusCode;
-          console.warn(
-            `Spotify enrichment lookup failed${status ? ` (${status})` : ""}:`,
-            (error as Error)?.message ?? error,
-          );
-        }
-        if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS && !stopped) {
-          stopped = true;
-          console.warn(
-            `Spotify enrichment stopped after ${MAX_CONSECUTIVE_ERRORS} consecutive errors; remaining artists and tracks will have no Spotify enrichment.`,
-          );
+        if (error instanceof SpotifyCatalogError && error.statusCode === 429) {
+          spotifyLimited = true;
+        } else {
+          consecutiveErrors++;
+          // Individual failures decide whether the year ever needs a manual
+          // version bump, so keep them diagnosable — a few samples, not one
+          // line per exhausted-quota lookup.
+          if (loggedErrors < 3) {
+            loggedErrors++;
+            const status = (error as { statusCode?: number })?.statusCode;
+            console.warn(
+              `Spotify enrichment lookup failed${status ? ` (${status})` : ""}:`,
+              (error as Error)?.message ?? error,
+            );
+          }
+          if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS && !stopped) {
+            stopped = true;
+            console.warn(
+              `Spotify enrichment stopped after ${MAX_CONSECUTIVE_ERRORS} consecutive errors; remaining artists and tracks will have no Spotify enrichment.`,
+            );
+          }
         }
       }
       done++;
@@ -329,7 +339,7 @@ const fetchSpotifyEnrichment = async (
 
   const workerCount = Math.min(ARTIST_WORKERS, workItems.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  return { genres, trackResolutions, stoppedEarly: stopped };
+  return { genres, trackResolutions, stoppedEarly: stopped, spotifyLimited };
 };
 
 export const startProcessing = async (jobId: string): Promise<void> => {
@@ -431,7 +441,10 @@ export const startProcessing = async (jobId: string): Promise<void> => {
       );
       spotifyGenres = enrichment.genres;
       trackResolutions = enrichment.trackResolutions;
-      if (enrichment.stoppedEarly) job.enrichmentPartial = true;
+      if (enrichment.stoppedEarly || enrichment.spotifyLimited) {
+        job.enrichmentPartial = true;
+      }
+      if (enrichment.spotifyLimited) job.spotifyLimited = true;
     }
 
     if (job.cancelled) return;

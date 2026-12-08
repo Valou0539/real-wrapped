@@ -1,3 +1,5 @@
+import { useToast } from "primevue/usetoast";
+
 interface JobState {
   jobId: string;
   status: "pending" | "processing" | "completed" | "error";
@@ -6,6 +8,7 @@ interface JobState {
   error?: string;
   queuePosition?: number;
   enrichmentPartial?: boolean;
+  spotifyLimited?: boolean;
 }
 
 interface TrackingSession {
@@ -27,6 +30,8 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
   // Captured during setup so they stay usable inside async polling callbacks.
   const { processHistory } = useMusicHistoryProcessor();
   const localePath = useLocalePath();
+  const toast = useToast();
+  const { t } = useI18n();
 
   let tracking: TrackingSession | null = null;
   let pollingInterval: ReturnType<typeof setInterval> | null = null;
@@ -138,6 +143,13 @@ export const useEnhanceHistoryProgress = (jobId: string) => {
 
           if (!revision?.automatic) {
             musicHistoryStore.isImporting = false;
+            if (state.spotifyLimited) {
+              toast.add({
+                severity: "warn",
+                summary: t("music-history.spotify.enrichment-partial"),
+                life: 8000,
+              });
+            }
           }
           stopTracking();
 

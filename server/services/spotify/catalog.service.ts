@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import {
+  createSpotifyRequestLimits,
+  SpotifyCatalogError,
+  spotifyStatus,
+  type SpotifyEndpoint,
+  type SpotifyUpstreamError,
+} from "./request-limits";
 import type {
   SpotifyArtistGenres,
   SpotifyCover,
@@ -12,11 +19,7 @@ const SEARCH_URL = "https://api.spotify.com/v1/search";
 const TRACKS_URL = "https://api.spotify.com/v1/tracks";
 const ALBUMS_URL = "https://api.spotify.com/v1/albums";
 const REQUEST_TIMEOUT = 4000;
-const MAX_RETRIES = 2;
-const MAX_INLINE_WAIT = 2000;
 const PATIENT_MAX_RETRIES = 6;
-const PATIENT_MAX_WAIT = 30_000;
-const QUOTA_COOLDOWN = 60_000;
 const ALBUM_URL_PATTERN =
   /^https:\/\/open\.spotify\.com\/album\/[A-Za-z0-9]{22}$/;
 const ARTIST_URL_PATTERN =
@@ -31,17 +34,10 @@ export interface SpotifyCatalogOptions {
   clientSecret: string;
   market: string;
   cacheFilePath?: string;
+  requestLimits?: ReturnType<typeof createSpotifyRequestLimits>;
 }
 
-export class SpotifyCatalogError extends Error {
-  constructor(
-    public readonly statusCode: number,
-    message: string,
-    public readonly retryAfter?: number,
-  ) {
-    super(message);
-  }
-}
+export { SpotifyCatalogError };
 
 class RejectedTokenError extends SpotifyCatalogError {
   constructor() {
@@ -80,13 +76,6 @@ interface SpotifySearchResponse {
   artists?: { items?: (SpotifyArtist | null)[] };
 }
 
-interface UpstreamError {
-  statusCode?: number;
-  response?: { status?: number; headers?: Headers };
-  data?: { error?: { reason?: string } };
-  _data?: { error?: { reason?: string } };
-}
-
 interface CachedTrack {
   id?: string;
   artists: string[];
@@ -118,15 +107,6 @@ const trackKey = (name: string) =>
 const strippedExportKey = (name: string) =>
   trackKey(name.replace(/\s*[\(\[][^\)\]]*[\)\]]/g, " "));
 
-const parseRetryAfter = (value: string | null | undefined): number => {
-  if (!value) return 0;
-  const seconds = Number(value);
-  const ms = Number.isFinite(seconds)
-    ? seconds * 1000
-    : new Date(value).getTime() - Date.now();
-  return Number.isFinite(ms) ? Math.max(0, ms) : 0;
-};
-
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -152,15 +132,16 @@ export const createSpotifyCatalog = ({
   clientSecret,
   market,
   cacheFilePath,
+  requestLimits = createSpotifyRequestLimits(),
 }: SpotifyCatalogOptions) => {
   const id = clientId.trim();
   const secret = clientSecret.trim();
   const countryCode = market.trim().toUpperCase();
   const configured = !!id && !!secret && MARKET_PATTERN.test(countryCode);
 
+  const tokenLimits = createSpotifyRequestLimits(0);
   let token: { value: string; expiresAt: number } | undefined;
   let pendingToken: Promise<string> | undefined;
-  let cooldownUntil = 0;
 
   const HIT_TTL = 24 * 60 * 60 * 1000;
   const MISS_TTL = 10 * 60 * 1000;
@@ -389,64 +370,31 @@ export const createSpotifyCatalog = ({
     return result;
   };
 
-  const tooManyRequests = (waitMs: number) =>
-    new SpotifyCatalogError(
-      429,
-      "Spotify catalog is rate limited",
-      Math.max(1, Math.ceil(waitMs / 1000)),
-    );
-
-  // Patient mode is for bulk import jobs: instead of failing fast like the
-  // user-facing cover lookups, it waits out rate-limit cooldowns and retries
-  // transient server/network errors, at the cost of much slower responses.
+  // Patient mode is for bulk import jobs: transient server/network errors
+  // retry much longer than user-facing lookups, at the cost of slower
+  // responses. Rate limiting itself is owned by requestLimits and never
+  // counts as a transient failure here.
   const send = async <T>(
     request: () => Promise<T>,
-    isSearch: boolean,
+    endpoint: SpotifyEndpoint,
     patient = false,
     badRequestIsNotFound = false,
   ): Promise<T> => {
-    const maxAttempts = patient ? PATIENT_MAX_RETRIES : MAX_RETRIES;
-    const maxWait = patient ? PATIENT_MAX_WAIT : MAX_INLINE_WAIT;
+    const isSearch = endpoint !== "token";
+    const limits = isSearch ? requestLimits : tokenLimits;
+    const retryBudget = { remaining: 3 };
     for (let attempt = 0; ; attempt++) {
-      const preWait = cooldownUntil - Date.now();
-      if (preWait > 0) {
-        if (preWait > maxWait || attempt >= maxAttempts) {
-          throw tooManyRequests(preWait);
-        }
-        await sleep(preWait);
-      }
-
       try {
-        return await request();
+        return await limits.run(endpoint, request, retryBudget);
       } catch (rawError) {
-        const error = rawError as UpstreamError;
-        const status = error.response?.status ?? error.statusCode;
+        if (rawError instanceof SpotifyCatalogError) throw rawError;
+        const status = spotifyStatus(rawError as SpotifyUpstreamError);
 
-        if (status === 429) {
-          const retryAfterMs = parseRetryAfter(
-            error.response?.headers?.get("retry-after"),
-          );
-          const reason = (error.data ?? error._data)?.error?.reason;
-          const quotaExceeded = reason === "QUOTA_EXCEEDED";
-          const now = Date.now();
-          const wait = Math.max(
-            500 * 2 ** attempt,
-            retryAfterMs,
-            quotaExceeded ? QUOTA_COOLDOWN : 0,
-          );
-          cooldownUntil = Math.max(cooldownUntil, now + wait);
-          const remaining = cooldownUntil - now;
-          if (quotaExceeded || attempt >= maxAttempts || remaining > maxWait) {
-            throw tooManyRequests(remaining);
-          }
-          await sleep(remaining);
-          continue;
-        }
         if (!status || status >= 500) {
           // Spotify regularly answers searches with transient 503/504 under
           // concurrency: retry them in patient mode instead of dropping the
           // artist/track from the enrichment.
-          if (patient && attempt < maxAttempts) {
+          if (patient && attempt < PATIENT_MAX_RETRIES) {
             await sleep(Math.min(500 * 2 ** attempt, 4000));
             continue;
           }
@@ -493,7 +441,7 @@ export const createSpotifyCatalog = ({
             grant_type: "client_credentials",
           }).toString(),
         }),
-      false,
+      "token",
     );
     const accessToken = response?.access_token;
     const expiresIn = response?.expires_in;
@@ -606,6 +554,7 @@ export const createSpotifyCatalog = ({
     }
 
     for (let renewed = false; ;) {
+      requestLimits.assertQuotaAvailable("search");
       const accessToken = await getToken();
       const releaseSlot = await acquireSearchSlot();
       try {
@@ -617,7 +566,7 @@ export const createSpotifyCatalog = ({
               headers: { Authorization: `Bearer ${accessToken}` },
               query: { q, type, market: countryCode, limit },
             }),
-          true,
+          "search",
           patient,
         );
       } catch (error) {
@@ -650,7 +599,9 @@ export const createSpotifyCatalog = ({
       throw new SpotifyCatalogError(503, "Spotify catalog is not configured");
     }
 
+    const endpoint = baseUrl === TRACKS_URL ? "tracks" : "albums";
     for (let renewed = false; ;) {
+      requestLimits.assertQuotaAvailable(endpoint);
       const accessToken = await getToken();
       const releaseSlot = await acquireSearchSlot();
       try {
@@ -662,7 +613,7 @@ export const createSpotifyCatalog = ({
               headers: { Authorization: `Bearer ${accessToken}` },
               query: { market: countryCode },
             }),
-          true,
+          endpoint,
           patient,
           true,
         );

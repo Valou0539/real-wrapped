@@ -25,6 +25,15 @@ const userToken = () => ({
   refresh_token: "refresh-tok",
   expires_in: 3600,
 });
+const httpError = (
+  status: number,
+  headers: Record<string, string> = {},
+  data?: unknown,
+) =>
+  Object.assign(new Error("upstream failed"), {
+    response: { status, headers: new Headers(headers) },
+    data,
+  });
 
 const TRACK_ID = "t".repeat(22);
 const PLAYLIST_URL = "https://open.spotify.com/playlist/" + "p".repeat(22);
@@ -558,5 +567,122 @@ describe("createPlaylistWithTracks", () => {
       ]),
     ).rejects.toMatchObject({ statusCode: 401 });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("blocks playlist creation while its endpoint quota cooldown is active", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      isToken(url) ? userToken() : {},
+    );
+    const { auth, playlist } = await setupAuth();
+    const browser = createBrowser();
+    await login(auth, browser);
+    fetchMock.mockReset();
+    fetchMock.mockRejectedValueOnce(
+      httpError(
+        429,
+        { "retry-after": "30" },
+        { error: { reason: "QUOTA_EXCEEDED" } },
+      ),
+    );
+    const tracks = [
+      {
+        artistName: "Artist A",
+        trackName: "Song A",
+        spotifyTrackId: "a".repeat(22),
+      },
+    ];
+
+    await expect(
+      playlist.createPlaylistWithTracks(browser.event(), "X", "", tracks),
+    ).rejects.toMatchObject({
+      statusCode: 429,
+      retryAfter: 30,
+      reason: "QUOTA_EXCEEDED",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[0]).toContain("/me/playlists");
+
+    await expect(
+      playlist.createPlaylistWithTracks(browser.event(), "X", "", tracks),
+    ).rejects.toMatchObject({
+      statusCode: 429,
+      reason: "QUOTA_EXCEEDED",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps quota errors to Retry-After and reason metadata", async () => {
+    vi.resetModules();
+    const { SpotifyCatalogError } = await import(
+      "../../server/services/spotify/catalog.service"
+    );
+    const { toSpotifyHttpError } = await import(
+      "../../server/services/spotify/catalog-http"
+    );
+    const event = createBrowser().event();
+
+    const error = toSpotifyHttpError(
+      event,
+      new SpotifyCatalogError(429, "limited", 30, "QUOTA_EXCEEDED"),
+    );
+
+    expect(error).toMatchObject({
+      statusCode: 429,
+      statusMessage: "limited",
+      data: { reason: "QUOTA_EXCEEDED" },
+    });
+    expect(String(event.node.res.getHeader("retry-after"))).toBe("30");
+  });
+
+  it("waits for the complete ordinary Retry-After before creating the playlist", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      isToken(url) ? userToken() : {},
+    );
+    const { auth, playlist } = await setupAuth();
+    const browser = createBrowser();
+    await login(auth, browser);
+    fetchMock.mockReset();
+    let markFirstRequest!: () => void;
+    const firstRequest = new Promise<void>((resolve) => {
+      markFirstRequest = resolve;
+    });
+    fetchMock
+      .mockImplementationOnce(() => {
+        markFirstRequest();
+        return Promise.reject(httpError(429, { "retry-after": "16" }));
+      })
+      .mockResolvedValueOnce({ external_urls: { spotify: PLAYLIST_URL } })
+      .mockResolvedValueOnce({ snapshot_id: "snap" });
+
+    vi.useFakeTimers();
+    try {
+      const promise = playlist.createPlaylistWithTracks(
+        browser.event(),
+        "X",
+        "",
+        [
+          {
+            artistName: "Artist A",
+            trackName: "Song A",
+            spotifyTrackId: "a".repeat(22),
+          },
+        ],
+      );
+      await firstRequest;
+      await vi.advanceTimersByTimeAsync(15_999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(promise).resolves.toMatchObject({
+        playlistUrl: PLAYLIST_URL,
+        added: 1,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

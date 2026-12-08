@@ -107,7 +107,9 @@
     "spotify": {
       "open-album": "Open album on Spotify",
       "open-artist": "Open artist on Spotify",
-      "artist-genres": "Genres on Spotify"
+      "artist-genres": "Genres on Spotify",
+      "temporarily-unavailable": "This Spotify feature is temporarily unavailable. Try again later.",
+      "enrichment-partial": "History imported. Some Spotify data is temporarily unavailable."
     },
     "stats": {
       "genres-unavailable": "No genre information for this period.",

@@ -22,6 +22,12 @@
       </a>
     </div>
   </section>
+  <p
+    v-else-if="temporarilyUnavailable"
+    class="text-wrapped-fg/80 m-0 text-sm"
+  >
+    {{ $t("music-history.spotify.temporarily-unavailable") }}
+  </p>
 </template>
 
 <script lang="ts" setup>
@@ -29,6 +35,7 @@ const props = defineProps<{ artist: string }>();
 
 const { genreLink } = useWrappedEntityLinks();
 const artistGenres = shallowRef<SpotifyArtistGenres | null>(null);
+const temporarilyUnavailable = ref(false);
 
 onMounted(() => {
   watch(
@@ -37,6 +44,7 @@ onMounted(() => {
       const controller = new AbortController();
       onCleanup(() => controller.abort());
       artistGenres.value = null;
+      temporarilyUnavailable.value = false;
       if (!artist.trim()) return;
 
       try {
@@ -50,7 +58,14 @@ onMounted(() => {
         if (!controller.signal.aborted) {
           artistGenres.value = response.artistGenres;
         }
-      } catch {
+      } catch (error) {
+        if (
+          !controller.signal.aborted &&
+          (error as { response?: { status?: number } })?.response?.status ===
+            429
+        ) {
+          temporarilyUnavailable.value = true;
+        }
         // Catalog metadata is optional and must not block the artist details.
       }
     },
